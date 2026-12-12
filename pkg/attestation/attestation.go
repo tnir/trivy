@@ -17,7 +17,17 @@ type CosignPredicate struct {
 	Data any
 }
 
+// SigstoreBundle represents the structure of a Sigstore bundle containing a DSSE envelope.
+// This format is used by Cosign v3+ with the new bundle format.
+// cf. https://github.com/sigstore/cosign/blob/main/specs/BUNDLE_SPEC.md
+type SigstoreBundle struct {
+	DSSEEnvelope Statement `json:"dsseEnvelope"`
+}
+
 // Statement holds in-toto statement headers and the predicate.
+// Its UnmarshalJSON decodes a DSSE envelope and unwraps the statement from the
+// envelope's payload, so decode into it only when the input is a DSSE envelope.
+// For a bare in-toto statement (no envelope), decode into in_toto.Statement.
 type Statement in_toto.Statement
 
 func (s *Statement) UnmarshalJSON(b []byte) error {

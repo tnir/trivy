@@ -20,12 +20,32 @@ func Test_osReleaseAnalyzer_Analyze(t *testing.T) {
 		wantErr   string
 	}{
 		{
+			name:      "ActiveState",
+			inputFile: "testdata/activestate",
+			want: &analyzer.AnalysisResult{
+				OS: types.OS{
+					Family: types.ActiveState,
+					Name:   "1.0",
+				},
+			},
+		},
+		{
 			name:      "Fedora",
 			inputFile: "testdata/fedora",
 			want: &analyzer.AnalysisResult{
 				OS: types.OS{
 					Family: types.Fedora,
 					Name:   "42",
+				},
+			},
+		},
+		{
+			name:      "Ubuntu",
+			inputFile: "testdata/ubuntu",
+			want: &analyzer.AnalysisResult{
+				OS: types.OS{
+					Family: types.Ubuntu,
+					Name:   "26.10",
 				},
 			},
 		},
@@ -46,6 +66,16 @@ func Test_osReleaseAnalyzer_Analyze(t *testing.T) {
 				OS: types.OS{
 					Family: types.CentOS,
 					Name:   "7",
+				},
+			},
+		},
+		{
+			name:      "CentOS Stream",
+			inputFile: "testdata/centos-stream",
+			want: &analyzer.AnalysisResult{
+				OS: types.OS{
+					Family: types.CentOSStream,
+					Name:   "8",
 				},
 			},
 		},

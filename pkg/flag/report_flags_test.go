@@ -1,6 +1,8 @@
 package flag_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -171,6 +173,48 @@ func TestReportFlagGroup_ToOptions(t *testing.T) {
 			},
 			wantErr: `"--table-mode" can be used only with "--format table".`,
 		},
+		{
+			name: "happy path with template file (.tpl extension)",
+			fields: fields{
+				format:     "template",
+				template:   "@contrib/gitlab.tpl",
+				severities: "HIGH",
+			},
+			want: flag.ReportOptions{
+				Format:     "template",
+				Template:   "@contrib/gitlab.tpl",
+				Severities: []dbTypes.Severity{dbTypes.SeverityHigh},
+			},
+		},
+		{
+			name: "error: template file without .tpl extension",
+			fields: fields{
+				format:   "template",
+				template: "@/etc/passwd",
+			},
+			wantErr: "template file must have .tpl extension: /etc/passwd",
+		},
+		{
+			name: "error: template file with wrong extension",
+			fields: fields{
+				format:   "template",
+				template: "@report.txt",
+			},
+			wantErr: "template file must have .tpl extension: report.txt",
+		},
+		{
+			name: "inline template (no @ prefix) is allowed",
+			fields: fields{
+				format:     "template",
+				template:   "{{ .Results }}",
+				severities: "MEDIUM",
+			},
+			want: flag.ReportOptions{
+				Format:     "template",
+				Template:   "{{ .Results }}",
+				Severities: []dbTypes.Severity{dbTypes.SeverityMedium},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -239,5 +283,38 @@ func TestReportFlagGroup_ToOptions(t *testing.T) {
 		flags := flag.Flags{f}
 		_, err := flags.ToOptions(nil)
 		assert.ErrorContains(t, err, "ignore file not found: doesntexist")
+	})
+
+	t.Run("load built-in compliance spec from --cache-dir", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+
+		cacheDir := t.TempDir()
+
+		policyDir := filepath.Join(cacheDir, "policy")
+		specDir := filepath.Join(policyDir, "content", "specs", "compliance")
+		require.NoError(t, os.MkdirAll(specDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(policyDir, "metadata.json"), []byte(`{}`), 0o600))
+
+		specYAML := `spec:
+  id: docker-cis-1.6.0
+  title: Spec from the cache dir
+  description: Custom test spec
+  version: "1.6.0"
+  relatedResources: []
+  controls: []
+`
+		require.NoError(t, os.WriteFile(filepath.Join(specDir, "docker-cis-1.6.0.yaml"), []byte(specYAML), 0o600))
+
+		setValue(flag.CacheDirFlag.ConfigName, cacheDir)
+		setValue(flag.ComplianceFlag.ConfigName, "docker-cis-1.6.0")
+
+		flags := flag.Flags{
+			flag.NewGlobalFlagGroup(),
+			flag.NewReportFlagGroup(),
+		}
+
+		opts, err := flags.ToOptions(nil)
+		require.NoError(t, err)
+		assert.Equal(t, "Spec from the cache dir", opts.Compliance.Spec.Title)
 	})
 }

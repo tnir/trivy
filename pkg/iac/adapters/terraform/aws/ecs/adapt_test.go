@@ -31,8 +31,7 @@ func Test_adaptClusterSettings(t *testing.T) {
 			}
 `,
 			expected: ecs.ClusterSettings{
-				Metadata:                 iacTypes.NewTestMetadata(),
-				ContainerInsightsEnabled: iacTypes.Bool(true, iacTypes.NewTestMetadata()),
+				ContainerInsightsEnabled: iacTypes.BoolTest(true),
 			},
 		},
 		{
@@ -48,8 +47,7 @@ func Test_adaptClusterSettings(t *testing.T) {
 			}
 `,
 			expected: ecs.ClusterSettings{
-				Metadata:                 iacTypes.NewTestMetadata(),
-				ContainerInsightsEnabled: iacTypes.Bool(true, iacTypes.NewTestMetadata()),
+				ContainerInsightsEnabled: iacTypes.BoolTest(true),
 			},
 		},
 		{
@@ -64,10 +62,7 @@ func Test_adaptClusterSettings(t *testing.T) {
 				}
 			}
 `,
-			expected: ecs.ClusterSettings{
-				Metadata:                 iacTypes.NewTestMetadata(),
-				ContainerInsightsEnabled: iacTypes.Bool(false, iacTypes.NewTestMetadata()),
-			},
+			expected: ecs.ClusterSettings{},
 		},
 		{
 			name: "defaults",
@@ -75,10 +70,7 @@ func Test_adaptClusterSettings(t *testing.T) {
 			resource "aws_ecs_cluster" "example" {
 			}
 `,
-			expected: ecs.ClusterSettings{
-				Metadata:                 iacTypes.NewTestMetadata(),
-				ContainerInsightsEnabled: iacTypes.Bool(false, iacTypes.NewTestMetadata()),
-			},
+			expected: ecs.ClusterSettings{},
 		},
 	}
 
@@ -108,8 +100,8 @@ func Test_adaptTaskDefinitionResource(t *testing.T) {
 	"name": "my_service",
 	"image": "my_image",
 	"essential": true,
-	"memory": "256",
-	"cpu": "2",
+	"memory": 256,
+	"cpu": 2,
 	"environment": [
 		{ "name": "ENVIRONMENT", "value": "development" }
 	]
@@ -127,31 +119,51 @@ func Test_adaptTaskDefinitionResource(t *testing.T) {
 			  }
 `,
 			expected: ecs.TaskDefinition{
-				Metadata: iacTypes.NewTestMetadata(),
 				Volumes: []ecs.Volume{
 					{
-						Metadata: iacTypes.NewTestMetadata(),
 						EFSVolumeConfiguration: ecs.EFSVolumeConfiguration{
-							Metadata:                 iacTypes.NewTestMetadata(),
-							TransitEncryptionEnabled: iacTypes.Bool(true, iacTypes.NewTestMetadata()),
+							TransitEncryptionEnabled: iacTypes.BoolTest(true),
 						},
 					},
 				},
 				ContainerDefinitions: []ecs.ContainerDefinition{
 					{
-						Metadata:   iacTypes.NewTestMetadata(),
-						Name:       iacTypes.String("my_service", iacTypes.NewTestMetadata()),
-						Image:      iacTypes.String("my_image", iacTypes.NewTestMetadata()),
-						CPU:        iacTypes.String("2", iacTypes.NewTestMetadata()),
-						Memory:     iacTypes.String("256", iacTypes.NewTestMetadata()),
-						Essential:  iacTypes.Bool(true, iacTypes.NewTestMetadata()),
-						Privileged: iacTypes.Bool(false, iacTypes.NewTestMetadata()),
+						Name:      iacTypes.StringTest("my_service"),
+						Image:     iacTypes.StringTest("my_image"),
+						CPU:       iacTypes.StringTest("2"),
+						Memory:    iacTypes.StringTest("256"),
+						Essential: iacTypes.BoolTest(true),
 						Environment: []ecs.EnvVar{
 							{
 								Name:  iacTypes.StringTest("ENVIRONMENT"),
 								Value: iacTypes.StringTest("development"),
 							},
 						},
+					},
+				},
+			},
+		},
+		{
+			name: "numeric cpu and memory with jsonencode",
+			terraform: `
+			resource "aws_ecs_task_definition" "example" {
+				family                = "service"
+				container_definitions = jsonencode([{
+					name   = "my_service"
+					image  = "my_image"
+					cpu    = 256
+					memory = 512
+				}])
+			  }
+`,
+			expected: ecs.TaskDefinition{
+				Volumes: []ecs.Volume{},
+				ContainerDefinitions: []ecs.ContainerDefinition{
+					{
+						Name:   iacTypes.StringTest("my_service"),
+						Image:  iacTypes.StringTest("my_image"),
+						CPU:    iacTypes.StringTest("256"),
+						Memory: iacTypes.StringTest("512"),
 					},
 				},
 			},
@@ -169,18 +181,11 @@ func Test_adaptTaskDefinitionResource(t *testing.T) {
 			  }
 `,
 			expected: ecs.TaskDefinition{
-				Metadata: iacTypes.NewTestMetadata(),
 				Volumes: []ecs.Volume{
 					{
-						Metadata: iacTypes.NewTestMetadata(),
-						EFSVolumeConfiguration: ecs.EFSVolumeConfiguration{
-
-							Metadata:                 iacTypes.NewTestMetadata(),
-							TransitEncryptionEnabled: iacTypes.Bool(false, iacTypes.NewTestMetadata()),
-						},
+						EFSVolumeConfiguration: ecs.EFSVolumeConfiguration{},
 					},
 				},
-				ContainerDefinitions: nil,
 			},
 		},
 	}
@@ -246,6 +251,8 @@ func TestLines(t *testing.T) {
 
 	assert.Equal(t, 7, cluster.Settings.ContainerInsightsEnabled.GetMetadata().Range().GetStartLine())
 	assert.Equal(t, 7, cluster.Settings.ContainerInsightsEnabled.GetMetadata().Range().GetEndLine())
+
+	require.Len(t, taskDefinition.ContainerDefinitions, 1)
 
 	assert.Equal(t, 11, taskDefinition.Metadata.Range().GetStartLine())
 	assert.Equal(t, 33, taskDefinition.Metadata.Range().GetEndLine())

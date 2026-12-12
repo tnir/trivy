@@ -20,6 +20,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/scan/ospkg"
 	"github.com/aquasecurity/trivy/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/vulnerability"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 	xstrings "github.com/aquasecurity/trivy/pkg/x/strings"
 	rpcCache "github.com/aquasecurity/trivy/rpc/cache"
 	rpcScanner "github.com/aquasecurity/trivy/rpc/scanner"
@@ -77,7 +78,7 @@ func (s *ScanServer) ToOptions(in *rpcScanner.ScanOptions) types.ScanOptions {
 		pkgRelationships = ftypes.Relationships // For backward compatibility
 	}
 
-	scanners := lo.Map(in.Scanners, func(s string, _ int) types.Scanner {
+	scanners := xslices.Map(in.Scanners, func(s string) types.Scanner {
 		return types.Scanner(s)
 	})
 
@@ -106,6 +107,7 @@ func (s *ScanServer) ToOptions(in *rpcScanner.ScanOptions) types.ScanOptions {
 		IncludeDevDeps:      in.IncludeDevDeps,
 		LicenseCategories:   licenseCategories,
 		LicenseFull:         in.LicenseFull,
+		CryptoChecks:        in.CryptoChecks,
 		Distro:              distro,
 		VulnSeveritySources: vulnSeveritySources,
 	}
@@ -162,7 +164,7 @@ func (s *CacheServer) MissingBlobs(ctx context.Context, in *rpcCache.MissingBlob
 func (s *CacheServer) DeleteBlobs(ctx context.Context, in *rpcCache.DeleteBlobsRequest) (*emptypb.Empty, error) {
 	blobIDs := rpc.ConvertFromDeleteBlobsRequest(in)
 	if err := s.cache.DeleteBlobs(ctx, blobIDs); err != nil {
-		return nil, teeError(xerrors.Errorf("failed to remove a blobs: %w", err))
+		return nil, teeError(xerrors.Errorf("failed to remove blobs: %w", err))
 	}
 	return &emptypb.Empty{}, nil
 }

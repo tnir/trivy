@@ -13,6 +13,8 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/xerrors"
 
+	"github.com/aquasecurity/trivy/internal/cryptotest"
+	"github.com/aquasecurity/trivy/pkg/digest"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	"github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/javadb"
@@ -38,6 +40,7 @@ func TestAnalysisResult_Merge(t *testing.T) {
 		OS           types.OS
 		PackageInfos []types.PackageInfo
 		Applications []types.Application
+		CryptoAssets []types.CryptoAsset
 	}
 	type args struct {
 		new *analyzer.AnalysisResult
@@ -276,6 +279,94 @@ func TestAnalysisResult_Merge(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "normalize licenses for PackageInfos and Applications",
+			args: args{
+				new: &analyzer.AnalysisResult{
+					Applications: []types.Application{
+						{
+							Type:     "gomod",
+							FilePath: "go.mod",
+							Packages: types.Packages{
+								{
+									Name:    "github.com/example/package",
+									Version: "v1.0.0",
+									Licenses: []string{
+										"",
+										"BSD",
+										"GPL-2",
+										"GPL-2.0",
+									},
+								},
+							},
+						},
+						{
+							Type:     "gomod",
+							FilePath: "empty-license/go.mod",
+							Packages: types.Packages{
+								{
+									Name:    "github.com/empty/license",
+									Version: "v1.0.0",
+									Licenses: []string{
+										"",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			want: analyzer.AnalysisResult{
+				Applications: []types.Application{
+					{
+						Type:     "gomod",
+						FilePath: "go.mod",
+						Packages: types.Packages{
+							{
+								Name:    "github.com/example/package",
+								Version: "v1.0.0",
+								Licenses: []string{
+									"BSD-3-Clause",
+									"GPL-2.0-only",
+								},
+							},
+						},
+					},
+					{
+						Type:     "gomod",
+						FilePath: "empty-license/go.mod",
+						Packages: types.Packages{
+							{
+								Name:     "github.com/empty/license",
+								Version:  "v1.0.0",
+								Licenses: nil,
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "merge crypto assets",
+			fields: fields{
+				CryptoAssets: []types.CryptoAsset{cryptotest.CertificateAsset()},
+			},
+			args: args{
+				new: &analyzer.AnalysisResult{
+					CryptoAssets: []types.CryptoAsset{cryptotest.CertificateAsset(cryptotest.WithMutate(func(asset *types.CryptoAsset) {
+						asset.FilePath = "/etc/second.pem"
+					}))},
+				},
+			},
+			want: analyzer.AnalysisResult{
+				CryptoAssets: []types.CryptoAsset{
+					cryptotest.CertificateAsset(),
+					cryptotest.CertificateAsset(cryptotest.WithMutate(func(asset *types.CryptoAsset) {
+						asset.FilePath = "/etc/second.pem"
+					})),
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -283,6 +374,7 @@ func TestAnalysisResult_Merge(t *testing.T) {
 				OS:           tt.fields.OS,
 				PackageInfos: tt.fields.PackageInfos,
 				Applications: tt.fields.Applications,
+				CryptoAssets: tt.fields.CryptoAssets,
 			}
 			r.Merge(tt.args.new)
 			assert.Equal(t, tt.want, r)
@@ -346,10 +438,17 @@ func TestAnalyzerGroup_AnalyzeFile(t *testing.T) {
 								Maintainer: "Timo Teräs <timo.teras@iki.fi>",
 								Arch:       "x86_64",
 								Digest:     "sha1:cb2316a189ebee5282c4a9bd98794cc2477a74c6",
+								Digests: []digest.SourcedDigest{
+									{
+										Digest: "sha1:cb2316a189ebee5282c4a9bd98794cc2477a74c6",
+										Source: digest.SourceAPKInstalledDB,
+									},
+								},
 								InstalledFiles: []string{
 									"lib/libc.musl-x86_64.so.1",
 									"lib/ld-musl-x86_64.so.1",
 								},
+								AnalyzedBy: analyzer.TypeApk,
 							},
 						},
 					},
@@ -396,6 +495,7 @@ func TestAnalyzerGroup_AnalyzeFile(t *testing.T) {
 										EndLine:   4,
 									},
 								},
+								AnalyzedBy: analyzer.TypeBundler,
 							},
 							{
 								ID:           "actionpack@5.2.3",
@@ -409,6 +509,7 @@ func TestAnalyzerGroup_AnalyzeFile(t *testing.T) {
 										EndLine:   6,
 									},
 								},
+								AnalyzedBy: analyzer.TypeBundler,
 							},
 						},
 					},
@@ -459,6 +560,7 @@ func TestAnalyzerGroup_AnalyzeFile(t *testing.T) {
 										EndLine:   4,
 									},
 								},
+								AnalyzedBy: analyzer.TypeBundler,
 							},
 							{
 								ID:           "actionpack@5.2.3",
@@ -472,6 +574,7 @@ func TestAnalyzerGroup_AnalyzeFile(t *testing.T) {
 										EndLine:   6,
 									},
 								},
+								AnalyzedBy: analyzer.TypeBundler,
 							},
 						},
 					},
@@ -581,9 +684,11 @@ func TestAnalyzerGroup_PostAnalyze(t *testing.T) {
 						FilePath: "testdata/post-apps/jar/jackson-annotations-2.15.0-rc2.jar",
 						Packages: types.Packages{
 							{
-								Name:     "com.fasterxml.jackson.core:jackson-annotations",
-								Version:  "2.15.0-rc2",
-								FilePath: "testdata/post-apps/jar/jackson-annotations-2.15.0-rc2.jar",
+								Name:       "com.fasterxml.jackson.core:jackson-annotations",
+								Version:    "2.15.0-rc2",
+								Licenses:   []string{"Apache-2.0"},
+								FilePath:   "testdata/post-apps/jar/jackson-annotations-2.15.0-rc2.jar",
+								AnalyzedBy: analyzer.TypeJar,
 							},
 						},
 					},
@@ -604,9 +709,10 @@ func TestAnalyzerGroup_PostAnalyze(t *testing.T) {
 						FilePath: "testdata/post-apps/poetry/happy/poetry-pattern.lock",
 						Packages: types.Packages{
 							{
-								ID:      "certifi@2022.12.7",
-								Name:    "certifi",
-								Version: "2022.12.7",
+								ID:         "certifi@2022.12.7",
+								Name:       "certifi",
+								Version:    "2022.12.7",
+								AnalyzedBy: analyzer.TypePoetry,
 							},
 						},
 					},
@@ -615,9 +721,10 @@ func TestAnalyzerGroup_PostAnalyze(t *testing.T) {
 						FilePath: "testdata/post-apps/poetry/happy/poetry.lock",
 						Packages: types.Packages{
 							{
-								ID:      "certifi@2022.12.7",
-								Name:    "certifi",
-								Version: "2022.12.7",
+								ID:         "certifi@2022.12.7",
+								Name:       "certifi",
+								Version:    "2022.12.7",
+								AnalyzedBy: analyzer.TypePoetry,
 							},
 						},
 					},
@@ -669,15 +776,15 @@ func TestAnalyzerGroup_AnalyzerVersions(t *testing.T) {
 				Analyzers: map[string]int{
 					"alpine":       1,
 					"apk-repo":     1,
-					"apk":          3,
+					"apk":          5,
 					"bundler":      1,
 					"dpkg-license": 1,
 					"ubuntu":       1,
 					"ubuntu-esm":   1,
 				},
 				PostAnalyzers: map[string]int{
-					"dpkg":   5,
-					"jar":    1,
+					"dpkg":   7,
+					"jar":    2,
 					"poetry": 1,
 				},
 			},
@@ -695,7 +802,7 @@ func TestAnalyzerGroup_AnalyzerVersions(t *testing.T) {
 			},
 			want: analyzer.Versions{
 				Analyzers: map[string]int{
-					"apk":     3,
+					"apk":     5,
 					"bundler": 1,
 				},
 				PostAnalyzers: map[string]int{

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aquasecurity/trivy/internal/cachetest"
+	"github.com/aquasecurity/trivy/pkg/digest"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	"github.com/aquasecurity/trivy/pkg/fanal/artifact"
 	"github.com/aquasecurity/trivy/pkg/fanal/artifact/vm"
@@ -76,11 +77,9 @@ func TestNewArtifact(t *testing.T) {
 			wantErr: assert.NoError,
 		},
 		{
-			name:   "sad path unsupported vm format",
-			target: "testdata/monolithicSparse.vmdk",
-			wantErr: func(t assert.TestingT, err error, _ ...any) bool {
-				return assert.ErrorContains(t, err, "unsupported type error")
-			},
+			name:    "happy path for monolithic sparse vmdk format",
+			target:  "testdata/monolithicSparse.vmdk",
+			wantErr: assert.NoError,
 		},
 		{
 			name:   "sad path file not found",
@@ -118,16 +117,16 @@ func TestArtifact_Inspect(t *testing.T) {
 			rootDir: "testdata/alpine",
 			wantBlobs: []cachetest.WantBlob{
 				{
-					ID:       "sha256:c2baf06cb25f7b62686b169df5729402f0c50420bfcbdce8347f84c4bf623ab9",
+					ID:       "sha256:4e3660e57de14f05f4a8a36396b0a3f77952238b115d40a2d291f7c4b2783b73",
 					BlobInfo: expectedBlobInfo,
 				},
 			},
 			want: artifact.Reference{
 				Name: "rawdata.img",
 				Type: types.TypeVM,
-				ID:   "sha256:c2baf06cb25f7b62686b169df5729402f0c50420bfcbdce8347f84c4bf623ab9",
+				ID:   "sha256:4e3660e57de14f05f4a8a36396b0a3f77952238b115d40a2d291f7c4b2783b73",
 				BlobIDs: []string{
-					"sha256:c2baf06cb25f7b62686b169df5729402f0c50420bfcbdce8347f84c4bf623ab9",
+					"sha256:4e3660e57de14f05f4a8a36396b0a3f77952238b115d40a2d291f7c4b2783b73",
 				},
 			},
 		},
@@ -137,16 +136,16 @@ func TestArtifact_Inspect(t *testing.T) {
 			rootDir: "testdata/alpine",
 			wantBlobs: []cachetest.WantBlob{
 				{
-					ID:       "sha256:d1690d3201420ddb690be85be011afd36be4c8bff47c474d7fcfe9c7efea9a3f",
+					ID:       "sha256:60d51bcb3f9ac0186673b899640c3ae92cf94d36fdcbff2a7c5ccb9c7a708260",
 					BlobInfo: expectedBlobInfo,
 				},
 			},
 			want: artifact.Reference{
 				Name: "ebs-012345",
 				Type: types.TypeVM,
-				ID:   "sha256:d1690d3201420ddb690be85be011afd36be4c8bff47c474d7fcfe9c7efea9a3f",
+				ID:   "sha256:60d51bcb3f9ac0186673b899640c3ae92cf94d36fdcbff2a7c5ccb9c7a708260",
 				BlobIDs: []string{
-					"sha256:d1690d3201420ddb690be85be011afd36be4c8bff47c474d7fcfe9c7efea9a3f",
+					"sha256:60d51bcb3f9ac0186673b899640c3ae92cf94d36fdcbff2a7c5ccb9c7a708260",
 				},
 			},
 		},
@@ -205,10 +204,17 @@ var expectedBlobInfo = types.BlobInfo{
 					Maintainer: "Timo Teräs <timo.teras@iki.fi>",
 					Arch:       "aarch64",
 					Digest:     "sha1:742b0a26f327c6da60d42a02c3eb6189a58e468f",
+					Digests: []digest.SourcedDigest{
+						{
+							Digest: "sha1:742b0a26f327c6da60d42a02c3eb6189a58e468f",
+							Source: digest.SourceAPKInstalledDB,
+						},
+					},
 					InstalledFiles: []string{
 						"lib/ld-musl-aarch64.so.1",
 						"lib/libc.musl-aarch64.so.1",
 					},
+					AnalyzedBy: analyzer.TypeApk,
 				},
 			},
 		},

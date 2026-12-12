@@ -22,6 +22,7 @@ func Run(ctx context.Context, opts flag.Options) (err error) {
 	// Set the default HTTP transport
 	xhttp.SetDefaultTransport(xhttp.NewTransport(xhttp.Options{
 		Insecure: opts.Insecure,
+		CACerts:  opts.CACerts,
 		Timeout:  opts.Timeout,
 	}))
 
@@ -43,7 +44,7 @@ func Run(ctx context.Context, opts flag.Options) (err error) {
 	}
 
 	if err = db.Init(db.Dir(opts.CacheDir)); err != nil {
-		return xerrors.Errorf("error in vulnerability DB initialize: %w", err)
+		return xerrors.Errorf("error in vulnerability DB initialization: %w", err)
 	}
 
 	// Initialize WASM modules

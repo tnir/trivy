@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -17,7 +18,6 @@ import (
 	"github.com/aquasecurity/trivy/pkg/commands/artifact"
 	"github.com/aquasecurity/trivy/pkg/commands/auth"
 	"github.com/aquasecurity/trivy/pkg/commands/clean"
-	"github.com/aquasecurity/trivy/pkg/commands/cloud"
 	"github.com/aquasecurity/trivy/pkg/commands/convert"
 	"github.com/aquasecurity/trivy/pkg/commands/server"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
@@ -82,10 +82,6 @@ func NewApp() *cobra.Command {
 			ID:    groupUtility,
 			Title: "Utility Commands",
 		},
-		&cobra.Group{
-			ID:    cloud.GroupCloud,
-			Title: "Trivy Cloud Commands",
-		},
 	)
 	rootCmd.SetCompletionCommandGroupID(groupUtility)
 	rootCmd.SetHelpCommandGroupID(groupUtility)
@@ -107,9 +103,6 @@ func NewApp() *cobra.Command {
 		NewCleanCommand(globalFlags),
 		NewRegistryCommand(globalFlags),
 		NewVEXCommand(globalFlags),
-		NewLoginCommand(globalFlags),
-		NewLogoutCommand(),
-		NewCloudCommand(),
 	)
 
 	if plugins := loadPluginCommands(); len(plugins) > 0 {
@@ -127,7 +120,17 @@ func loadPluginCommands() []*cobra.Command {
 	ctx := context.Background()
 
 	var commands []*cobra.Command
-	plugins, err := plugin.NewManager().LoadAll(ctx)
+	// Avoid creating the plugin directory on every run; nothing to load if it is absent.
+	if !plugin.DirExists() {
+		return nil
+	}
+	manager, err := plugin.NewManager()
+	if err != nil {
+		log.WarnContext(ctx, "Failed to initialize the plugin manager", log.Err(err))
+		return nil
+	}
+	defer manager.Close()
+	plugins, err := manager.LoadAll(ctx)
 	if err != nil {
 		log.DebugContext(ctx, "No plugins loaded")
 		return nil
@@ -154,6 +157,10 @@ func loadPluginCommands() []*cobra.Command {
 }
 
 func initConfig(configFile string, pathChanged bool) error {
+	if configFile == "" {
+		return nil
+	}
+
 	// Read from config
 	viper.SetConfigFile(configFile)
 	viper.SetConfigType("yaml")
@@ -216,8 +223,7 @@ func NewRootCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			}
 			// Initialize logger
 			log.InitLogger(opts.Debug, opts.Quiet)
-
-			return cloud.CheckTrivyCloudStatus(cmd)
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags := flag.Flags{globalFlags}
@@ -260,6 +266,12 @@ func NewImageCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 	misconfFlagGroup.CloudformationParamVars = nil // disable '--cf-params'
 	misconfFlagGroup.TerraformTFVars = nil         // disable '--tf-vars'
 
+	scanFlagGroup := flag.NewScanFlagGroup()
+	scanners := flag.ScannersFlag.Clone()
+	// crypto is available for container images only and is off by default
+	scanners.Values = append(scanners.Values, string(types.CryptoScanner))
+	scanFlagGroup.Scanners = scanners
+
 	imageFlags := flag.Flags{
 		globalFlags,
 		flag.NewCacheFlagGroup(),
@@ -273,7 +285,7 @@ func NewImageCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 		flag.NewRegistryFlagGroup(),
 		flag.NewRegoFlagGroup(),
 		reportFlagGroup,
-		flag.NewScanFlagGroup(),
+		scanFlagGroup,
 		flag.NewSecretFlagGroup(),
 		flag.NewVulnerabilityFlagGroup(),
 	}
@@ -534,6 +546,7 @@ func NewConvertCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 		Scanners: flag.ScannersFlag.Clone(),
 	}
 	scanFlagGroup.Scanners.Default = nil // disable default scanners
+	scanFlagGroup.Scanners.Values = append(scanFlagGroup.Scanners.Values, string(types.CryptoScanner))
 	scanFlagGroup.Scanners.Usage = "List of scanners included when generating the json report. Used only for rendering the summary table."
 
 	convertFlags := flag.Flags{
@@ -759,6 +772,7 @@ func NewConfigCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 
 func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 	var pluginOptions flag.Options
+	var manager *plugin.Manager
 	pluginFlags := &flag.Flags{
 		globalFlags,
 	}
@@ -774,6 +788,16 @@ func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			pluginOptions, err = pluginFlags.ToOptions(args)
 			if err != nil {
 				return err
+			}
+			manager, err = plugin.NewManager()
+			if err != nil {
+				return xerrors.Errorf("plugin manager error: %w", err)
+			}
+			return nil
+		},
+		PersistentPostRunE: func(_ *cobra.Command, _ []string) error {
+			if manager != nil {
+				return manager.Close()
 			}
 			return nil
 		},
@@ -796,7 +820,7 @@ func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			DisableFlagsInUseLine: true,
 			Args:                  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				if _, err := plugin.Install(cmd.Context(), args[0], plugin.Options{Insecure: pluginOptions.Insecure}); err != nil {
+				if _, err := manager.Install(cmd.Context(), args[0], plugin.Options{Insecure: pluginOptions.Insecure}); err != nil {
 					return xerrors.Errorf("plugin install error: %w", err)
 				}
 				return nil
@@ -811,7 +835,7 @@ func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			SilenceUsage:          true,
 			Args:                  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				if err := plugin.Uninstall(cmd.Context(), args[0]); err != nil {
+				if err := manager.Uninstall(cmd.Context(), args[0]); err != nil {
 					return xerrors.Errorf("plugin uninstall error: %w", err)
 				}
 				return nil
@@ -826,7 +850,7 @@ func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			Short:                 "List installed plugin",
 			Args:                  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				if err := plugin.List(cmd.Context()); err != nil {
+				if err := manager.List(cmd.Context()); err != nil {
 					return xerrors.Errorf("plugin list display error: %w", err)
 				}
 				return nil
@@ -840,7 +864,7 @@ func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			SilenceUsage:          true,
 			Args:                  cobra.ExactArgs(1),
 			RunE: func(_ *cobra.Command, args []string) error {
-				if err := plugin.Information(args[0]); err != nil {
+				if err := manager.Information(args[0]); err != nil {
 					return xerrors.Errorf("plugin information display error: %w", err)
 				}
 				return nil
@@ -855,7 +879,7 @@ func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			Short:                 "Run a plugin on the fly",
 			Args:                  cobra.MinimumNArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return plugin.Run(cmd.Context(), args[0], plugin.Options{
+				return manager.Run(cmd.Context(), args[0], plugin.Options{
 					Args:     args[1:],
 					Insecure: pluginOptions.Insecure,
 				})
@@ -869,7 +893,7 @@ func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			SilenceUsage:          true,
 			Args:                  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				if err := plugin.Update(cmd.Context(), plugin.Options{Insecure: pluginOptions.Insecure}); err != nil {
+				if err := manager.Update(cmd.Context(), plugin.Options{Insecure: pluginOptions.Insecure}); err != nil {
 					return xerrors.Errorf("plugin update error: %w", err)
 				}
 				return nil
@@ -887,7 +911,7 @@ func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 				if len(args) == 1 {
 					keyword = args[0]
 				}
-				return plugin.Search(cmd.Context(), keyword)
+				return manager.Search(cmd.Context(), keyword)
 			},
 		},
 		&cobra.Command{
@@ -897,7 +921,7 @@ func NewPluginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			SilenceErrors:         true,
 			SilenceUsage:          true,
 			RunE: func(cmd *cobra.Command, args []string) error {
-				if err := plugin.Upgrade(cmd.Context(), args); err != nil {
+				if err := manager.Upgrade(cmd.Context(), args); err != nil {
 					return xerrors.Errorf("plugin upgrade error: %w", err)
 				}
 				return nil
@@ -999,11 +1023,11 @@ func NewKubernetesCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 	reportFlagGroup.ExitOnEOL = nil // disable '--exit-on-eol'
 	reportFlagGroup.TableMode = nil // disable '--table-mode's
 	compliance := flag.ComplianceFlag.Clone()
-	var compliances string
+	var compliances strings.Builder
 	for _, val := range types.BuiltInK8sCompliances {
-		compliances += fmt.Sprintf("\n  - %s", val)
+		fmt.Fprintf(&compliances, "\n  - %s", val)
 	}
-	compliance.Usage = fmt.Sprintf("%s\nBuilt-in compliance's:%s", compliance.Usage, compliances)
+	compliance.Usage = fmt.Sprintf("%s\nBuilt-in compliance's:%s", compliance.Usage, compliances.String())
 	reportFlagGroup.Compliance = compliance // override usage as the accepted values differ for each subcommand.
 
 	formatFlag := flag.FormatFlag.Clone()
@@ -1420,149 +1444,6 @@ func NewVEXCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 
 	cmd.AddCommand(repoCmd)
 	return cmd
-}
-
-func NewLoginCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
-	loginFlags := &flag.Flags{
-		globalFlags,
-		flag.NewCloudFlagGroup(),
-	}
-
-	loginCmd := &cobra.Command{
-		Use:     "login [flags]",
-		Short:   "Log in to the Trivy Cloud platform",
-		Long:    "Log in to the Trivy Cloud platform to enable scanning of images and repositories in the cloud using the token retrieved from the Trivy Cloud platform",
-		GroupID: cloud.GroupCloud,
-		Args:    cobra.NoArgs,
-		Example: `  # Log in to the Trivy Cloud platform
-  $ trivy login --token <token>`,
-		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			if err := loginFlags.Bind(cmd); err != nil {
-				return xerrors.Errorf("flag bind error: %w", err)
-			}
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := loginFlags.Bind(cmd); err != nil {
-				return xerrors.Errorf("flag bind error: %w", err)
-			}
-			cloudOptions, err := loginFlags.ToOptions(args)
-			if err != nil {
-				return xerrors.Errorf("flag error: %w", err)
-			}
-			return cloud.Login(cmd.Context(), cloudOptions)
-		},
-	}
-
-	loginFlags.AddFlags(loginCmd)
-	loginCmd.SetFlagErrorFunc(flagErrorFunc)
-
-	return loginCmd
-}
-
-func NewLogoutCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:     "logout",
-		Short:   "Log out of Trivy Cloud platform",
-		GroupID: cloud.GroupCloud,
-		Args:    cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return cloud.Logout()
-		},
-	}
-
-	return cmd
-}
-
-func NewCloudCommand() *cobra.Command {
-	cloudCmd := &cobra.Command{
-		Use:     "cloud subcommand",
-		Short:   "Control Trivy Cloud platform integration settings",
-		GroupID: cloud.GroupCloud,
-	}
-
-	// add the group the sub commands so they don't check the login status
-	cloudCmd.AddGroup(&cobra.Group{
-		ID:    cloud.GroupCloud,
-		Title: "Trivy Cloud Commands",
-	})
-
-	configCmd := &cobra.Command{
-		Use:     "config subcommand",
-		Short:   "Control Trivy Cloud configuration",
-		GroupID: cloud.GroupCloud,
-	}
-
-	configCmd.AddGroup(&cobra.Group{
-		ID:    cloud.GroupCloud,
-		Title: "Trivy Cloud Configuration Commands",
-	})
-
-	configCmd.AddCommand(
-		&cobra.Command{
-			Use:     "edit",
-			Short:   "Edit Trivy Cloud configuration",
-			Long:    "Edit Trivy Cloud platform configuration in the default editor specified in the EDITOR environment variable",
-			GroupID: cloud.GroupCloud,
-			RunE: func(_ *cobra.Command, _ []string) error {
-				return cloud.EditConfig()
-			},
-		},
-		&cobra.Command{
-			Use:     "list",
-			Short:   "List Trivy Cloud configuration",
-			Long:    "List Trivy Cloud platform configuration in human readable format",
-			GroupID: cloud.GroupCloud,
-			RunE: func(_ *cobra.Command, _ []string) error {
-				return cloud.ListConfig()
-			},
-		},
-		&cobra.Command{
-			Use:   "set [setting] [value]",
-			Short: "Set Trivy Cloud configuration",
-			Long: `Set a Trivy Cloud platform setting
-			
-Available config settings can be viewed by using the ` + "`trivy cloud config list`" + ` command`,
-			Example: `  $ trivy cloud config set server.scanning.enabled true
-  $ trivy cloud config set server.scanning.upload-results false`,
-			Args:    cobra.ExactArgs(2),
-			GroupID: cloud.GroupCloud,
-			RunE: func(_ *cobra.Command, args []string) error {
-				return cloud.SetConfig(args[0], args[1])
-			},
-		},
-		&cobra.Command{
-			Use:   "unset [setting]",
-			Short: "Unset Trivy Cloud configuration",
-			Long: `Unset a Trivy Cloud platform configuration and return it to the default setting
-			
-Available config settings can be viewed by using the ` + "`trivy cloud config list`" + ` command`,
-			Example: `  $ trivy cloud config unset server.scanning.enabled
-  $ trivy cloud config unset server.scanning.upload-results`,
-			Args:    cobra.ExactArgs(1),
-			GroupID: cloud.GroupCloud,
-			RunE: func(_ *cobra.Command, args []string) error {
-				return cloud.UnsetConfig(args[0])
-			},
-		},
-		&cobra.Command{
-			Use:   "get [setting]",
-			Short: "Get Trivy Cloud configuration",
-			Long: `Get a Trivy Cloud platform configuration
-			
-Available config settings can be viewed by using the ` + "`trivy cloud config list`" + ` command`,
-			Example: `  $ trivy cloud config get server.scanning.enabled
-  $ trivy cloud config get server.scanning.upload-results`,
-			Args:    cobra.ExactArgs(1),
-			GroupID: cloud.GroupCloud,
-			RunE: func(_ *cobra.Command, args []string) error {
-				return cloud.GetConfig(args[0])
-			},
-		},
-	)
-	cloudCmd.AddCommand(configCmd)
-
-	return cloudCmd
 }
 
 func NewVersionCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {

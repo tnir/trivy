@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io/fs"
 	"iter"
@@ -12,7 +13,6 @@ import (
 
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/iac/scanners/azure"
-	"github.com/aquasecurity/trivy/pkg/iac/scanners/azure/resolver"
 	"github.com/aquasecurity/trivy/pkg/iac/types"
 	xjson "github.com/aquasecurity/trivy/pkg/x/json"
 )
@@ -29,16 +29,45 @@ type Template struct {
 	Parameters     map[string]Parameter   `json:"parameters"`
 	Variables      map[string]azure.Value `json:"variables"`
 	Functions      []Function             `json:"functions"`
-	Resources      []Resource             `json:"resources"`
+	Resources      Resources              `json:"resources"`
 	Outputs        map[string]azure.Value `json:"outputs"`
 }
 
+// Resources is a collection of Resource items that can be represented in ARM
+// templates either as an array or as an object (e.g., language v2). This custom
+// unmarshaler normalizes both forms into a flat slice.
+type Resources []Resource
+
+func (r *Resources) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	switch dec.PeekKind() {
+	case jsontext.KindBeginArray:
+		var arr []Resource
+		if err := json.UnmarshalDecode(dec, &arr); err != nil {
+			return err
+		}
+		*r = arr
+	case jsontext.KindBeginObject:
+		var m map[string]Resource
+		if err := json.UnmarshalDecode(dec, &m); err != nil {
+			return err
+		}
+		res := make([]Resource, 0, len(m))
+		for _, v := range m {
+			res = append(res, v)
+		}
+		*r = res
+	default:
+		return errors.New("unexpected JSON token for resources")
+	}
+	return nil
+}
+
 type Parameter struct {
-	Metadata     *types.Metadata
-	Type         azure.Value `json:"type"`
-	DefaultValue azure.Value `json:"defaultValue"`
-	MaxLength    azure.Value `json:"maxLength"`
-	MinLength    azure.Value `json:"minLength"`
+	Metadata     *types.Metadata `json:"-"`
+	Type         azure.Value     `json:"type"`
+	DefaultValue azure.Value     `json:"defaultValue"`
+	MaxLength    azure.Value     `json:"maxLength"`
+	MinLength    azure.Value     `json:"minLength"`
 }
 
 type Function struct{}
@@ -101,7 +130,7 @@ func ParseTemplate(fsys fs.FS, path string) (*Template, error) {
 	rootMetadata := types.NewMetadata(
 		types.NewRange(path, 0, 0, "", fsys),
 		"",
-	).WithInternal(resolver.NewResolver())
+	)
 	template.Metadata.SetParentPtr(&rootMetadata)
 	return &template, nil
 }

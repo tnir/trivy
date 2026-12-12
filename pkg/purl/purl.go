@@ -8,7 +8,6 @@ import (
 	cn "github.com/google/go-containerregistry/pkg/name"
 	version "github.com/knqyf263/go-rpm-version"
 	"github.com/package-url/packageurl-go"
-	"github.com/samber/lo"
 	"golang.org/x/xerrors"
 
 	"github.com/aquasecurity/trivy/pkg/dependency"
@@ -60,7 +59,7 @@ func FromString(s string) (*PackageURL, error) {
 		p.Qualifiers = nil
 	}
 
-	return lo.ToPtr(PackageURL(p)), nil
+	return new(PackageURL(p)), nil
 }
 
 // nolint: gocyclo
@@ -77,7 +76,7 @@ func New(t ftypes.TargetType, metadata types.Metadata, pkg ftypes.Package) (*Pac
 	switch ptype {
 	case packageurl.TypeRPM:
 		ns, qs := parseRPM(metadata.OS, pkg.Modularitylabel)
-		namespace = string(ns)
+		namespace = ns
 		qualifiers = append(qualifiers, qs...)
 	case packageurl.TypeDebian:
 		qualifiers = append(qualifiers, parseDeb(metadata.OS)...)
@@ -177,6 +176,8 @@ func (p *PackageURL) LangType() ftypes.LangType {
 		return ftypes.Conan
 	case packageurl.TypePub:
 		return ftypes.Pub
+	case packageurl.TypeJulia:
+		return ftypes.Julia
 	case packageurl.TypeBitnami:
 		return ftypes.Bitnami
 	case TypeK8s:
@@ -200,7 +201,7 @@ func (p *PackageURL) LangType() ftypes.LangType {
 
 func (p *PackageURL) Class() types.ResultClass {
 	switch p.Type {
-	case packageurl.TypeApk, packageurl.TypeDebian, packageurl.TypeRPM:
+	case packageurl.TypeApk, packageurl.TypeDebian, packageurl.TypeRPM, packageurlTypeBottlerocket:
 		// OS packages
 		return types.ClassOSPkg
 	default:
@@ -309,9 +310,8 @@ func parseOCI(metadata types.Metadata) (*packageurl.PackageURL, error) {
 	}
 
 	name := strings.ToLower(digest.RepositoryStr())
-	index := strings.LastIndex(name, "/")
-	if index != -1 {
-		name = name[index+1:]
+	if _, base, found := strings.CutLast(name, "/"); found {
+		name = base
 	}
 
 	var qualifiers packageurl.Qualifiers
@@ -369,18 +369,9 @@ func parseDeb(fos *ftypes.OS) packageurl.Qualifiers {
 }
 
 // ref. https://github.com/package-url/purl-spec/blob/a748c36ad415c8aeffe2b8a4a5d8a50d16d6d85f/PURL-TYPES.rst#rpm
-func parseRPM(fos *ftypes.OS, modularityLabel string) (ftypes.OSType, packageurl.Qualifiers) {
+func parseRPM(fos *ftypes.OS, modularityLabel string) (string, packageurl.Qualifiers) {
 	if fos == nil {
 		return "", packageurl.Qualifiers{}
-	}
-
-	family := fos.Family
-	// SLES string has whitespace, also highlevel family is not the same as distro
-	if fos.Family == ftypes.SLES || fos.Family == ftypes.SLEMicro {
-		family = "suse"
-	}
-	if fos.Family == ftypes.OpenSUSETumbleweed || fos.Family == ftypes.OpenSUSELeap {
-		family = "opensuse"
 	}
 
 	qualifiers := packageurl.Qualifiers{
@@ -396,7 +387,7 @@ func parseRPM(fos *ftypes.OS, modularityLabel string) (ftypes.OSType, packageurl
 			Value: modularityLabel,
 		})
 	}
-	return family, qualifiers
+	return fos.Family.PurlNamespace(), qualifiers
 }
 
 // ref. https://github.com/package-url/purl-spec/blob/a748c36ad415c8aeffe2b8a4a5d8a50d16d6d85f/PURL-TYPES.rst#maven
@@ -472,7 +463,7 @@ func purlType(t ftypes.TargetType) string {
 		return packageurl.TypeComposer
 	case ftypes.CondaPkg, ftypes.CondaEnv:
 		return packageurl.TypeConda
-	case ftypes.PythonPkg, ftypes.Pip, ftypes.Pipenv, ftypes.Poetry, ftypes.Uv:
+	case ftypes.PythonPkg, ftypes.Pip, ftypes.Pipenv, ftypes.Poetry, ftypes.Uv, ftypes.PyLock:
 		return packageurl.TypePyPi
 	case ftypes.GoBinary, ftypes.GoModule:
 		return packageurl.TypeGolang
@@ -494,7 +485,7 @@ func purlType(t ftypes.TargetType) string {
 		return packageurl.TypeApk
 	case ftypes.Debian, ftypes.Ubuntu, ftypes.Echo:
 		return packageurl.TypeDebian
-	case ftypes.RedHat, ftypes.CentOS, ftypes.Rocky, ftypes.Alma,
+	case ftypes.RedHat, ftypes.CentOS, ftypes.CentOSStream, ftypes.Rocky, ftypes.Alma,
 		ftypes.Amazon, ftypes.Fedora, ftypes.Oracle, ftypes.OpenSUSE,
 		ftypes.OpenSUSELeap, ftypes.OpenSUSETumbleweed, ftypes.SLES, ftypes.SLEMicro, ftypes.Photon,
 		ftypes.Azure, ftypes.CBLMariner, ftypes.CoreOS:
@@ -528,12 +519,8 @@ func parseQualifier(pkg ftypes.Package) packageurl.Qualifiers {
 }
 
 func parsePkgName(name string) (string, string) {
-	var namespace string
-	index := strings.LastIndex(name, "/")
-	if index != -1 {
-		namespace = name[:index]
-		name = name[index+1:]
+	if namespace, base, found := strings.CutLast(name, "/"); found {
+		return namespace, base
 	}
-	return namespace, name
-
+	return "", name
 }

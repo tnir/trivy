@@ -13,6 +13,9 @@ import (
 	"golang.org/x/xerrors"
 
 	dbTypes "github.com/aquasecurity/trivy-db/pkg/types"
+	"github.com/aquasecurity/trivy/pkg/clock"
+	"github.com/aquasecurity/trivy/pkg/crypto"
+	"github.com/aquasecurity/trivy/pkg/crypto/scanner"
 	ospkgDetector "github.com/aquasecurity/trivy/pkg/detector/ospkg"
 	"github.com/aquasecurity/trivy/pkg/extension"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
@@ -21,11 +24,13 @@ import (
 	"github.com/aquasecurity/trivy/pkg/iac/rego"
 	"github.com/aquasecurity/trivy/pkg/licensing"
 	"github.com/aquasecurity/trivy/pkg/log"
+	"github.com/aquasecurity/trivy/pkg/purl"
 	"github.com/aquasecurity/trivy/pkg/scan/langpkg"
 	"github.com/aquasecurity/trivy/pkg/scan/ospkg"
 	"github.com/aquasecurity/trivy/pkg/set"
 	"github.com/aquasecurity/trivy/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/vulnerability"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 
 	_ "github.com/aquasecurity/trivy/pkg/fanal/analyzer/all"
 	_ "github.com/aquasecurity/trivy/pkg/fanal/handler/all"
@@ -74,6 +79,9 @@ func (s Service) Scan(ctx context.Context, targetName, artifactKey string, blobK
 				Name:   detail.Repository.Release,
 			}
 		}
+	case !detail.OS.Family.HasOSPackages():
+		// Some OS types like ActiveState don't have OS packages, only language-specific packages.
+		// No warning needed.
 	case errors.Is(err, analyzer.ErrNoPkgsDetected):
 		log.Warn("No OS package is detected. Make sure you haven't deleted any files that contain information about the installed packages.")
 		log.Warn(`e.g. files under "/lib/apk/db/", "/var/lib/dpkg/" and "/var/lib/rpm"`)
@@ -85,6 +93,24 @@ func (s Service) Scan(ctx context.Context, targetName, artifactKey string, blobK
 		log.Info("Overriding detected OS with provided distro", log.String("detected", detail.OS.String()),
 			log.String("provided", options.Distro.String()))
 		detail.OS = options.Distro
+
+		// Override OS packages PURL to update the distro,
+		// preserving the correlation between the OS and package PURLs.
+		for i := range detail.Packages {
+			// Skip packages without a name (e.g. local package.json) — PURL would be incorrect.
+			if detail.Packages[i].Name == "" {
+				continue
+			}
+			p, err := purl.New(detail.OS.Family, types.Metadata{OS: &detail.OS}, detail.Packages[i])
+			if err != nil {
+				log.Error("Failed to create PackageURL", log.Err(err))
+				continue
+			}
+			if p == nil {
+				continue
+			}
+			detail.Packages[i].Identifier.PURL = p.Unwrap()
+		}
 	}
 
 	target := types.ScanTarget{
@@ -96,6 +122,7 @@ func (s Service) Scan(ctx context.Context, targetName, artifactKey string, blobK
 		Misconfigurations: mergeMisconfigurations(targetName, detail),
 		Secrets:           mergeSecrets(targetName, detail),
 		Licenses:          detail.Licenses,
+		CryptoAssets:      detail.CryptoAssets,
 		CustomResources:   detail.CustomResources,
 	}
 
@@ -137,6 +164,8 @@ func (s Service) ScanTarget(ctx context.Context, target types.ScanTarget, option
 
 	// Scan licenses
 	results = append(results, s.scanLicenses(target, options)...)
+
+	results = append(results, s.scanCrypto(ctx, target, options)...)
 
 	// For WASM plugins and custom analyzers
 	if len(target.CustomResources) != 0 {
@@ -247,7 +276,7 @@ func (s Service) secretsToResults(secrets []ftypes.Secret, options types.ScanOpt
 		results = append(results, types.Result{
 			Target: secret.FilePath,
 			Class:  types.ClassSecret,
-			Secrets: lo.Map(secret.Findings, func(secret ftypes.SecretFinding, _ int) types.DetectedSecret {
+			Secrets: xslices.Map(secret.Findings, func(secret ftypes.SecretFinding) types.DetectedSecret {
 				return types.DetectedSecret(secret)
 			}),
 		})
@@ -291,6 +320,10 @@ func (s Service) scanOSPackageLicenses(packages []ftypes.Package, scanner licens
 	var licenses []types.DetectedLicense
 	for _, pkg := range packages {
 		for _, license := range pkg.Licenses {
+			// A license without a name can't be evaluated, so don't report it.
+			if strings.TrimSpace(license) == "" {
+				continue
+			}
 			licenses = append(licenses, toDetectedLicense(scanner, license, pkg.Name, ""))
 		}
 	}
@@ -308,6 +341,10 @@ func (s Service) scanApplicationLicenses(apps []ftypes.Application, scanner lice
 		var langLicenses []types.DetectedLicense
 		for _, lib := range app.Packages {
 			for _, license := range lib.Licenses {
+				// A license without a name can't be evaluated, so don't report it.
+				if strings.TrimSpace(license) == "" {
+					continue
+				}
 				// Lock files use app.FilePath - https://github.com/aquasecurity/trivy/blob/6ccc0a554b07b05fd049f882a1825a0e1e0aabe1/pkg/fanal/types/artifact.go#L245-L246
 				// Applications use lib.FilePath - https://github.com/aquasecurity/trivy/blob/6ccc0a554b07b05fd049f882a1825a0e1e0aabe1/pkg/fanal/types/artifact.go#L93-L94
 				filePath := lo.Ternary(lib.FilePath != "", lib.FilePath, app.FilePath)
@@ -360,6 +397,25 @@ func (s Service) scanFileLicenses(licenses []ftypes.LicenseFile, scanner licensi
 	}
 }
 
+func (s Service) scanCrypto(ctx context.Context, target types.ScanTarget, options types.ScanOptions) types.Results {
+	if !options.Scanners.Enabled(types.CryptoScanner) || len(target.CryptoAssets) == 0 {
+		return nil
+	}
+
+	// The security levels are assessed here rather than during analysis, so that a change
+	// to their basis applies to cached assets without analyzing them again.
+	crypto.AssessStrength(target.CryptoAssets)
+	result := types.Result{
+		Target:       target.Name,
+		Class:        types.ClassCrypto,
+		CryptoAssets: target.CryptoAssets,
+	}
+	if options.CryptoChecks {
+		result.CryptoFindings = scanner.Scan(target.CryptoAssets, clock.Now(ctx))
+	}
+	return types.Results{result}
+}
+
 func toDetectedMisconfiguration(res ftypes.MisconfResult, defaultSeverity dbTypes.Severity,
 	status types.MisconfStatus, layer ftypes.Layer) types.DetectedMisconfiguration {
 
@@ -392,6 +448,7 @@ func toDetectedMisconfiguration(res ftypes.MisconfResult, defaultSeverity dbType
 	return types.DetectedMisconfiguration{
 		ID:          res.ID,
 		AVDID:       res.AVDID,
+		Aliases:     res.Aliases,
 		Type:        res.Type,
 		Title:       res.Title,
 		Description: res.Description,

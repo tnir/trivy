@@ -22,11 +22,11 @@ import (
 )
 
 var (
-	disabledChecks = set.New("AVD-DS-0007", "AVD-DS-0016")
-	reason         = "See " + doc.URL("docs/target/container_image", "disabled-checks")
+	disabledChecks = set.New("DS-0007", "DS-0016")
+	reason         = "See " + doc.URL("guide/target/container_image", "disabled-checks")
 )
 
-const analyzerVersion = 1
+const analyzerVersion = 2
 
 func init() {
 	analyzer.RegisterConfigAnalyzer(analyzer.TypeHistoryDockerfile, newHistoryAnalyzer)
@@ -89,7 +89,7 @@ func imageConfigToDockerfile(cfg *v1.ConfigFile) []byte {
 			}
 		case strings.HasPrefix(h.CreatedBy, "/bin/sh -c"):
 			// RUN instruction
-			createdBy = buildRunInstruction(createdBy)
+			createdBy = buildRunInstruction(h.CreatedBy)
 		case strings.HasSuffix(h.CreatedBy, "# buildkit"):
 			// buildkit instructions
 			// COPY ./foo /foo # buildkit
@@ -139,14 +139,19 @@ func stripBuildMetadata(line string) string {
 }
 
 func buildRunInstruction(s string) string {
-	pos := strings.Index(s, "/bin/sh -c")
-	if pos == -1 {
+	_, after, ok := strings.Cut(s, "/bin/sh -c")
+	if !ok {
 		return s
 	}
-	return "RUN" + s[pos+len("/bin/sh -c"):]
+	return "RUN" + after
 }
 
 func buildHealthcheckInstruction(health *v1.HealthConfig) string {
+	// Config.Healthcheck can be null even when a HEALTHCHECK history line exists
+	// if the image was re-committed by a tool that normalizes HEALTHCHECK NONE to null.
+	if health == nil {
+		return "HEALTHCHECK NONE"
+	}
 	var interval, timeout, startPeriod, retries, command string
 	if health.Interval != 0 {
 		interval = fmt.Sprintf("--interval=%s ", health.Interval)
@@ -155,7 +160,7 @@ func buildHealthcheckInstruction(health *v1.HealthConfig) string {
 		timeout = fmt.Sprintf("--timeout=%s ", health.Timeout)
 	}
 	if health.StartPeriod != 0 {
-		startPeriod = fmt.Sprintf("--startPeriod=%s ", health.StartPeriod)
+		startPeriod = fmt.Sprintf("--start-period=%s ", health.StartPeriod)
 	}
 	if health.Retries != 0 {
 		retries = fmt.Sprintf("--retries=%d ", health.Retries)
@@ -202,9 +207,9 @@ func (a *historyAnalyzer) Version() int {
 func filterDisabledChecks(results types.MisconfResults) types.MisconfResults {
 	var filtered types.MisconfResults
 	for _, r := range results {
-		if disabledChecks.Contains(r.AVDID) {
+		if disabledChecks.Contains(r.ID) {
 			log.WithPrefix("image history analyzer").Info("Skip disabled check",
-				log.String("ID", r.AVDID), log.String("reason", reason))
+				log.String("ID", r.ID), log.String("reason", reason))
 			continue
 		}
 		filtered = append(filtered, r)

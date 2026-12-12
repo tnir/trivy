@@ -7,6 +7,11 @@ import (
 	iacTypes "github.com/aquasecurity/trivy/pkg/iac/types"
 )
 
+const (
+	securityGroupType = "Microsoft.Network/networkSecurityGroups"
+	securityRuleType  = "securityRules"
+)
+
 func parsePortRange(input string, meta iacTypes.Metadata) common.PortRange {
 	return common.ParsePortRange(input, meta, common.WithWildcard())
 }
@@ -15,79 +20,94 @@ func Adapt(deployment azure.Deployment) network.Network {
 	return network.Network{
 		SecurityGroups:         adaptSecurityGroups(deployment),
 		NetworkWatcherFlowLogs: adaptNetworkWatcherFlowLogs(deployment),
+		NetworkInterfaces:      adaptNetworkInterfaces(deployment),
 	}
 }
 
 func adaptSecurityGroups(deployment azure.Deployment) (sgs []network.SecurityGroup) {
-	for _, resource := range deployment.GetResourcesByType("Microsoft.Network/networkSecurityGroups") {
+	for _, resource := range deployment.GetResourcesByType(securityGroupType) {
 		sgs = append(sgs, adaptSecurityGroup(resource, deployment))
 	}
+	if orphans := deployment.GetOrphanResources(securityGroupType, securityRuleType); len(orphans) > 0 {
+		sgs = append(sgs, network.SecurityGroup{
+			Metadata: iacTypes.NewUnmanagedMetadata(),
+			Rules:    adaptSecurityRuleResources(orphans),
+		})
+	}
 	return sgs
-
 }
 
 func adaptSecurityGroup(resource azure.Resource, deployment azure.Deployment) network.SecurityGroup {
+	var rules []network.SecurityGroupRule
+	for _, rule := range resource.Properties.GetMapValue("securityRules").AsList() {
+		rules = append(rules, adaptSecurityGroupRule(rule.GetMapValue("properties"), rule.GetMetadata()))
+	}
 	return network.SecurityGroup{
 		Metadata: resource.Metadata,
-		Rules:    adaptSecurityGroupRules(deployment),
+		Rules:    append(rules, adaptSecurityRuleResources(deployment.GetChildResources(resource, securityRuleType))...),
 	}
 }
 
-func adaptSecurityGroupRules(deployment azure.Deployment) (rules []network.SecurityGroupRule) {
-	for _, resource := range deployment.GetResourcesByType("Microsoft.Network/networkSecurityGroups/securityRules") {
-		rules = append(rules, adaptSecurityGroupRule(resource))
+func adaptSecurityRuleResources(resources []azure.Resource) []network.SecurityGroupRule {
+	var rules []network.SecurityGroupRule
+	for _, resource := range resources {
+		rules = append(rules, adaptSecurityGroupRule(resource.Properties, resource.Metadata))
 	}
 	return rules
 }
 
-func adaptSecurityGroupRule(resource azure.Resource) network.SecurityGroupRule {
-	sourceAddressPrefixes := resource.Properties.GetMapValue("sourceAddressPrefixes").AsStringValuesList("")
-	sourceAddressPrefixes = append(sourceAddressPrefixes, resource.Properties.GetMapValue("sourceAddressPrefix").AsStringValue("", resource.Metadata))
+func adaptSecurityGroupRule(properties azure.Value, metadata iacTypes.Metadata) network.SecurityGroupRule {
+	sourceAddressPrefixes := properties.GetMapValue("sourceAddressPrefixes").AsStringValuesList("")
+	if prefix := properties.GetMapValue("sourceAddressPrefix").AsStringValue("", metadata); prefix.IsNotEmpty() {
+		sourceAddressPrefixes = append(sourceAddressPrefixes, prefix)
+	}
 
 	var sourcePortRanges []common.PortRange
-	for _, portRange := range resource.Properties.GetMapValue("sourcePortRanges").AsList() {
-		rng := parsePortRange(portRange.AsString(), resource.Metadata)
+	for _, portRange := range properties.GetMapValue("sourcePortRanges").AsList() {
+		rng := parsePortRange(portRange.AsString(), metadata)
 		if rng.Valid() {
 			sourcePortRanges = append(sourcePortRanges, rng)
 		}
 	}
-	if rng := parsePortRange(resource.Properties.GetMapValue("sourcePortRange").AsString(), resource.Metadata); rng.Valid() {
+	if rng := parsePortRange(properties.GetMapValue("sourcePortRange").AsString(), metadata); rng.Valid() {
 		sourcePortRanges = append(sourcePortRanges, rng)
 	}
 
-	destinationAddressPrefixes := resource.Properties.GetMapValue("destinationAddressPrefixes").AsStringValuesList("")
-	destinationAddressPrefixes = append(destinationAddressPrefixes, resource.Properties.GetMapValue("destinationAddressPrefix").AsStringValue("", resource.Metadata))
+	destinationAddressPrefixes := properties.GetMapValue("destinationAddressPrefixes").AsStringValuesList("")
+	if prefix := properties.GetMapValue("destinationAddressPrefix").AsStringValue("", metadata); prefix.IsNotEmpty() {
+		destinationAddressPrefixes = append(destinationAddressPrefixes, prefix)
+	}
 
 	var destinationPortRanges []common.PortRange
-	for _, portRange := range resource.Properties.GetMapValue("destinationPortRanges").AsList() {
-		rng := parsePortRange(portRange.AsString(), resource.Metadata)
+	for _, portRange := range properties.GetMapValue("destinationPortRanges").AsList() {
+		rng := parsePortRange(portRange.AsString(), metadata)
 		if rng.Valid() {
 			destinationPortRanges = append(destinationPortRanges, rng)
 		}
 	}
-	if rng := parsePortRange(resource.Properties.GetMapValue("destinationPortRange").AsString(), resource.Metadata); rng.Valid() {
+	if rng := parsePortRange(properties.GetMapValue("destinationPortRange").AsString(), metadata); rng.Valid() {
 		destinationPortRanges = append(destinationPortRanges, rng)
 	}
 
-	allow := iacTypes.BoolDefault(false, resource.Metadata)
-	if resource.Properties.GetMapValue("access").AsString() == "Allow" {
-		allow = iacTypes.Bool(true, resource.Metadata)
+	allow := iacTypes.BoolDefault(false, metadata)
+	if properties.GetMapValue("access").AsString() == "Allow" {
+		allow = iacTypes.Bool(true, metadata)
 	}
 
-	outbound := iacTypes.BoolDefault(false, resource.Metadata)
-	if resource.Properties.GetMapValue("direction").AsString() == "Outbound" {
-		outbound = iacTypes.Bool(true, resource.Metadata)
+	outbound := iacTypes.BoolDefault(false, metadata)
+	if properties.GetMapValue("direction").AsString() == "Outbound" {
+		outbound = iacTypes.Bool(true, metadata)
 	}
 
 	return network.SecurityGroupRule{
-		Metadata:             resource.Metadata,
+		Metadata:             metadata,
 		Outbound:             outbound,
 		Allow:                allow,
 		SourceAddresses:      sourceAddressPrefixes,
 		SourcePorts:          sourcePortRanges,
 		DestinationAddresses: destinationAddressPrefixes,
 		DestinationPorts:     destinationPortRanges,
-		Protocol:             resource.Properties.GetMapValue("protocol").AsStringValue("", resource.Metadata),
+		Protocol:             properties.GetMapValue("protocol").AsStringValue("", metadata),
 	}
 }
 
@@ -99,12 +119,57 @@ func adaptNetworkWatcherFlowLogs(deployment azure.Deployment) (flowLogs []networ
 }
 
 func adaptNetworkWatcherFlowLog(resource azure.Resource) network.NetworkWatcherFlowLog {
+	enabled := resource.Properties.GetMapValue("enabled").AsBoolValue(false, resource.Metadata)
+	retentionPolicy := resource.Properties.GetMapValue("retentionPolicy")
+
 	return network.NetworkWatcherFlowLog{
 		Metadata: resource.Metadata,
+		Enabled:  enabled,
 		RetentionPolicy: network.RetentionPolicy{
 			Metadata: resource.Metadata,
-			Enabled:  resource.Properties.GetMapValue("retentionPolicy").GetMapValue("enabled").AsBoolValue(false, resource.Metadata),
-			Days:     resource.Properties.GetMapValue("retentionPolicy").GetMapValue("days").AsIntValue(0, resource.Metadata),
+			Enabled:  retentionPolicy.GetMapValue("enabled").AsBoolValue(false, resource.Metadata),
+			Days:     retentionPolicy.GetMapValue("days").AsIntValue(0, resource.Metadata),
 		},
 	}
+}
+
+func adaptNetworkInterfaces(deployment azure.Deployment) []network.NetworkInterface {
+	var networkInterfaces []network.NetworkInterface
+	for _, resource := range deployment.GetResourcesByType("Microsoft.Network/networkInterfaces") {
+		networkInterfaces = append(networkInterfaces, adaptNetworkInterface(resource, deployment))
+	}
+	return networkInterfaces
+}
+
+func adaptNetworkInterface(resource azure.Resource, _ azure.Deployment) network.NetworkInterface {
+	ni := network.NetworkInterface{
+		Metadata:           resource.Metadata,
+		EnableIPForwarding: resource.Properties.GetMapValue("enableIPForwarding").AsBoolValue(false, resource.Metadata),
+		HasPublicIP:        iacTypes.BoolDefault(false, resource.Metadata),
+		PublicIPAddress:    iacTypes.StringDefault("", resource.Metadata),
+		SubnetID:           iacTypes.StringDefault("", resource.Metadata),
+	}
+
+	ipConfigs := resource.Properties.GetMapValue("ipConfigurations").AsList()
+	ni.IPConfigurations = make([]network.IPConfiguration, 0, len(ipConfigs))
+
+	for _, ipConfig := range ipConfigs {
+		if ipConfig.IsNull() {
+			continue
+		}
+		ipConfigProps := ipConfig.GetMapValue("properties")
+		ni.IPConfigurations = append(ni.IPConfigurations, network.IPConfiguration{
+			Metadata: resource.Metadata,
+			PublicIPAddress: ipConfigProps.GetMapValue("publicIPAddress").
+				GetMapValue("id").AsStringValue("", resource.Metadata),
+			SubnetID: ipConfigProps.GetMapValue("subnet").
+				GetMapValue("id").AsStringValue("", resource.Metadata),
+			Primary: ipConfigProps.GetMapValue("primary").AsBoolValue(false, resource.Metadata),
+		})
+	}
+	ni.Setup()
+
+	// Note: SecurityGroups are not resolved for ARM templates as related resource search
+	// is not yet implemented for ARM (parser cannot evaluate expressions/references)
+	return ni
 }

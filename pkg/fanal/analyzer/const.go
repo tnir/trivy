@@ -1,10 +1,12 @@
 package analyzer
 
 import (
+	"github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/iac/detection"
 )
 
-type Type string
+// Type is an alias for types.AnalyzerType for backward compatibility
+type Type = types.AnalyzerType
 
 const (
 	// ======
@@ -85,6 +87,7 @@ const (
 	TypePipenv       Type = "pipenv"
 	TypePoetry       Type = "poetry"
 	TypeUv           Type = "uv"
+	TypePyLock       Type = "pylock"
 
 	// Go
 	TypeGoBinary Type = "gobinary"
@@ -132,11 +135,17 @@ const (
 	TypeTerraformPlanSnapshot Type = Type(detection.FileTypeTerraformPlanSnapshot)
 	TypeYAML                  Type = Type(detection.FileTypeYAML)
 	TypeJSON                  Type = Type(detection.FileTypeJSON)
+	TypeAnsible               Type = Type(detection.FileTypeAnsible)
 
 	// ========
 	// License
 	// ========
 	TypeLicenseFile Type = "license-file"
+
+	// ====================
+	// Cryptographic Assets
+	// ====================
+	TypeCrypto Type = "crypto"
 
 	// ========
 	// Secrets
@@ -148,6 +157,11 @@ const (
 	// =======
 	TypeRedHatContentManifestType Type = "redhat-content-manifest"
 	TypeRedHatDockerfileType      Type = "redhat-dockerfile"
+
+	// =========
+	// RapidFort
+	// =========
+	TypeRapidFortCurated Type = "rapidfort-curated"
 )
 
 var (
@@ -177,6 +191,7 @@ var (
 		TypeRpmqa,
 		TypeApkRepo,
 		TypeApkCommand,
+		TypeRapidFortCurated,
 	}
 
 	// TypeLanguages has all language analyzers
@@ -206,6 +221,7 @@ var (
 		TypePipenv,
 		TypePoetry,
 		TypeUv,
+		TypePyLock,
 		TypeGoBinary,
 		TypeGoMod,
 		TypeRustBinary,
@@ -229,6 +245,7 @@ var (
 		TypePipenv,
 		TypePoetry,
 		TypeUv,
+		TypePyLock,
 		TypeGoMod,
 		TypePom,
 		TypeConanLock,
@@ -266,5 +283,6 @@ var (
 		TypeTerraformPlanSnapshot,
 		TypeYAML,
 		TypeJSON,
+		TypeAnsible,
 	}
 )

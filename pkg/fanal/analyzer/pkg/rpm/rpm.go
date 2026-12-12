@@ -25,7 +25,7 @@ func init() {
 	analyzer.RegisterAnalyzer(newRPMPkgAnalyzer())
 }
 
-const version = 3
+const version = 5
 
 var (
 	requiredFiles = []string{
@@ -140,8 +140,12 @@ func (a rpmPkgAnalyzer) listPkgs(ctx context.Context, db RPMDB) (types.Packages,
 
 		// Check if the package is vendor-provided.
 		// If the package is not provided by vendor, the installed files should not be skipped.
+		repo := types.PackageRepository{
+			Class: types.RepositoryClassThirdParty,
+		}
 		var files []string
 		if packageProvidedByVendor(pkg) {
+			repo.Class = types.RepositoryClassOfficial
 			files, err = pkg.InstalledFileNames()
 			if err != nil {
 				return nil, nil, xerrors.Errorf("unable to get installed files: %w", err)
@@ -179,9 +183,11 @@ func (a rpmPkgAnalyzer) listPkgs(ctx context.Context, db RPMDB) (types.Packages,
 			Licenses:        licenses,
 			DependsOn:       pkg.Requires, // Will be replaced with package IDs
 			Maintainer:      pkg.Vendor,
-			Digest:          d,
+			Repository:      repo,
+			Digest:          d, // TODO: Remove this backward-compatibility assignment when Package.Digest is removed.
 			InstalledFiles:  files,
 		}
+		p.AddDigests(digest.NewSourcedDigest(d, digest.SourceRPMSigMD5))
 		pkgs = append(pkgs, p)
 		installedFiles = append(installedFiles, files...)
 
@@ -227,32 +233,34 @@ func (a rpmPkgAnalyzer) StaticPaths() []string {
 func splitFileName(filename string) (name, ver, rel string, err error) {
 	filename = strings.TrimSuffix(filename, ".rpm")
 
-	archIndex := strings.LastIndex(filename, ".")
-	if archIndex == -1 {
+	nvr, _, found := strings.CutLast(filename, ".") // Trim arch
+	if !found {
 		return "", "", "", errUnexpectedNameFormat
 	}
 
-	relIndex := strings.LastIndex(filename[:archIndex], "-")
-	if relIndex == -1 {
+	nv, rel, found := strings.CutLast(nvr, "-")
+	if !found {
 		return "", "", "", errUnexpectedNameFormat
 	}
-	rel = filename[relIndex+1 : archIndex]
 
-	verIndex := strings.LastIndex(filename[:relIndex], "-")
-	if verIndex == -1 {
+	name, ver, found = strings.CutLast(nv, "-")
+	if !found {
 		return "", "", "", errUnexpectedNameFormat
 	}
-	ver = filename[verIndex+1 : relIndex]
 
-	name = filename[:verIndex]
 	return name, ver, rel, nil
 }
 
 func packageProvidedByVendor(pkg *rpmdb.PackageInfo) bool {
-	if pkg.Vendor == "" {
-		// Official Amazon packages may not contain `Vendor` field:
-		// https://github.com/aquasecurity/trivy/issues/5887
-		return strings.Contains(pkg.Release, "amzn")
+	// Packages built for Amazon Linux carry "amzn" in their release, but the vendor of the official
+	// ones is not always one of osVendors. It can be missing
+	// (https://github.com/aquasecurity/trivy/issues/5887), or be "Amazon" (Amazon Corretto),
+	// "Amazon Web Services, Inc", "Amazon AWS" or "Koji"
+	// (https://github.com/aquasecurity/trivy/issues/11824). A third-party package built for
+	// Amazon Linux is then scanned as an official one, which is better than skipping official
+	// packages and hiding their vulnerabilities.
+	if strings.Contains(pkg.Release, "amzn") {
+		return true
 	}
 
 	for _, vendor := range osVendors {

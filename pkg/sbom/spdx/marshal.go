@@ -26,6 +26,7 @@ import (
 	sbomio "github.com/aquasecurity/trivy/pkg/sbom/io"
 	"github.com/aquasecurity/trivy/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/uuid"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 )
 
 const (
@@ -35,6 +36,7 @@ const (
 	CreatorTool            = "trivy"
 	noneField              = "NONE"
 	noAssertionField       = "NOASSERTION"
+	noRoot                 = "unknown"
 )
 
 const (
@@ -133,21 +135,31 @@ func (m *Marshaler) Marshal(ctx context.Context, bom *core.BOM) (*spdx.Document,
 	timeNow := clock.Now(ctx).UTC().Format(time.RFC3339)
 
 	root := bom.Root()
-	pkgDownloadLocation := m.packageDownloadLocation(root)
 
 	// Component ID => SPDX ID
 	packageIDs := make(map[uuid.UUID]spdx.ElementID)
 
-	// Root package contains OS, OS packages, language-specific packages and so on.
-	rootPkg, err := m.rootSPDXPackage(root, timeNow, pkgDownloadLocation)
-	if err != nil {
-		return nil, xerrors.Errorf("failed to generate a root package: %w", err)
+	// pkgDownloadLocation defaults to NONE when there is no root component.
+	pkgDownloadLocation := noneField
+	rootDocumentName := noRoot
+	if root != nil {
+		rootDocumentName = root.Name
+		pkgDownloadLocation = m.packageDownloadLocation(root)
+
+		// Root package contains OS, OS packages, language-specific packages and so on.
+		rootPkg, err := m.rootSPDXPackage(root, timeNow, pkgDownloadLocation)
+		if err != nil {
+			return nil, xerrors.Errorf("failed to generate a root package: %w", err)
+		}
+		packages = append(packages, rootPkg)
+		relationShips = append(relationShips,
+			m.spdxRelationShip(DocumentSPDXIdentifier, rootPkg.PackageSPDXIdentifier, RelationShipDescribe),
+		)
+		packageIDs[root.ID()] = rootPkg.PackageSPDXIdentifier
+	} else {
+		// Since we reuse the scanned SBOM, the root component can be empty.
+		m.logger.Debug("Root component not found")
 	}
-	packages = append(packages, rootPkg)
-	relationShips = append(relationShips,
-		m.spdxRelationShip(DocumentSPDXIdentifier, rootPkg.PackageSPDXIdentifier, RelationShipDescribe),
-	)
-	packageIDs[root.ID()] = rootPkg.PackageSPDXIdentifier
 
 	var files []*spdx.File
 	var otherLicenses []*spdx.OtherLicense
@@ -223,8 +235,8 @@ func (m *Marshaler) Marshal(ctx context.Context, bom *core.BOM) (*spdx.Document,
 		SPDXVersion:       spdx.Version,
 		DataLicense:       spdx.DataLicense,
 		SPDXIdentifier:    DocumentSPDXIdentifier,
-		DocumentName:      root.Name,
-		DocumentNamespace: getDocumentNamespace(root),
+		DocumentName:      rootDocumentName,
+		DocumentNamespace: rootDocumentNamespace(root),
 		CreationInfo: &spdx.CreationInfo{
 			Creators: []common.Creator{
 				{
@@ -276,9 +288,12 @@ func (m *Marshaler) rootSPDXPackage(root *core.Component, timeNow, pkgDownloadLo
 	}
 
 	return &spdx.Package{
-		PackageName:               root.Name,
-		PackageSPDXIdentifier:     elementID(camelCase(string(root.Type)), pkgID),
-		PackageDownloadLocation:   pkgDownloadLocation,
+		PackageName:             root.Name,
+		PackageSPDXIdentifier:   elementID(camelCase(string(root.Type)), pkgID),
+		PackageDownloadLocation: pkgDownloadLocation,
+		// Licenses are only available for library packages, not for root packages.
+		PackageLicenseConcluded:   noAssertionField,
+		PackageLicenseDeclared:    noAssertionField,
 		Annotations:               m.spdxAnnotations(root, timeNow),
 		PackageExternalReferences: externalReferences,
 		PrimaryPackagePurpose:     pkgPurpose,
@@ -317,7 +332,7 @@ func (m *Marshaler) advisoryExternalReference(primaryURL string) *spdx.PackageEx
 }
 
 func (m *Marshaler) spdxPackage(c *core.Component, timeNow, pkgDownloadLocation string) (spdx.Package, error) {
-	pkgID, err := calcSPDXID(m.hasher, c)
+	pkgID, err := calcSPDXID(m.hasher, withoutSourcedDigests(c))
 	if err != nil {
 		return spdx.Package{}, xerrors.Errorf("failed to get os metadata package ID: %w", err)
 	}
@@ -358,7 +373,7 @@ func (m *Marshaler) spdxPackage(c *core.Component, timeNow, pkgDownloadLocation 
 		pkgExtRefs = []*spdx.PackageExternalReference{m.purlExternalReference(c.PkgIdentifier.PURL.String())}
 	}
 
-	var digests []digest.Digest
+	var digests []digest.SourcedDigest
 	for _, f := range c.Files {
 		// The file digests are stored separately.
 		if f.Path != "" {
@@ -404,7 +419,7 @@ func (m *Marshaler) spdxAnnotations(c *core.Component, timeNow string) []spdx.An
 func (m *Marshaler) spdxLicense(c *core.Component) (string, []*spdx.OtherLicense) {
 	// Only library components contain licenses
 	if c.Type != core.TypeLibrary {
-		return "", nil
+		return noAssertionField, nil
 	}
 	if len(c.Licenses) == 0 {
 		return noAssertionField, nil
@@ -415,7 +430,7 @@ func (m *Marshaler) spdxLicense(c *core.Component) (string, []*spdx.OtherLicense
 func (m *Marshaler) normalizeLicenses(licenses []string) (string, []*spdx.OtherLicense) {
 	var otherLicenses = make(map[string]*spdx.OtherLicense) // licenseID -> OtherLicense
 
-	license := strings.Join(lo.Map(licenses, func(license string, _ int) string {
+	license := strings.Join(xslices.Map(licenses, func(license string) string {
 		// We need to save text licenses before normalization,
 		// because it is impossible to handle all cases possible in the text.
 		// as an example, parse a license with 2 consecutive tokens (see https://github.com/aquasecurity/trivy/issues/8465)
@@ -462,7 +477,7 @@ func (m *Marshaler) normalizeLicenses(licenses []string) (string, []*spdx.OtherL
 		return expression.SimpleExpr{License: l.LicenseIdentifier}
 	}
 
-	normalizedLicense, err := expression.Normalize(license, licensing.NormalizeLicense, expression.NormalizeForSPDX, replaceOtherLicenses)
+	normalizedLicense, err := expression.Normalize(license, licensing.NormalizeLicenseExpression, expression.NormalizeForSPDX, replaceOtherLicenses)
 	if err != nil {
 		// Not fail on the invalid license
 		m.logger.Warn("Unable to marshal SPDX licenses", log.String("license", license))
@@ -494,7 +509,7 @@ func (m *Marshaler) newOtherLicense(license string, text bool) *spdx.OtherLicens
 	return &otherLicense
 }
 
-func (m *Marshaler) spdxChecksums(digests []digest.Digest) []common.Checksum {
+func (m *Marshaler) spdxChecksums(digests []digest.SourcedDigest) []common.Checksum {
 	var checksums []common.Checksum
 	for _, d := range digests {
 		var alg spdx.ChecksumAlgorithm
@@ -503,14 +518,17 @@ func (m *Marshaler) spdxChecksums(digests []digest.Digest) []common.Checksum {
 			alg = spdx.SHA1
 		case digest.SHA256:
 			alg = spdx.SHA256
+		case digest.SHA512:
+			alg = spdx.SHA512
 		case digest.MD5:
 			alg = spdx.MD5
 		default:
-			return nil
+			m.logger.Warn("Unsupported hash algorithm", log.String("algorithm", d.Algorithm().String()))
+			continue
 		}
 		checksums = append(checksums, spdx.Checksum{
 			Algorithm: alg,
-			Value:     d.Encoded(),
+			Value:     d.Value(),
 		})
 	}
 
@@ -532,7 +550,7 @@ func (m *Marshaler) spdxFiles(c *core.Component) ([]*spdx.File, error) {
 	return files, nil
 }
 
-func (m *Marshaler) spdxFile(filePath string, digests []digest.Digest) (*spdx.File, error) {
+func (m *Marshaler) spdxFile(filePath string, digests []digest.SourcedDigest) (*spdx.File, error) {
 	pkgID, err := calcSPDXID(m.hasher, filePath)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to get %s package ID: %w", filePath, err)
@@ -621,13 +639,27 @@ func elementID(elementType, pkgID string) spdx.ElementID {
 	return spdx.ElementID(fmt.Sprintf("%s-%s", elementType, pkgID))
 }
 
-func getDocumentNamespace(root *core.Component) string {
+func rootDocumentNamespace(root *core.Component) string {
+	if root == nil {
+		return fmt.Sprintf("%s/%s/%s", DocumentNamespace, noRoot, uuid.New().String())
+	}
 	return fmt.Sprintf("%s/%s/%s-%s",
 		DocumentNamespace,
 		string(root.Type),
 		strings.ReplaceAll(strings.ReplaceAll(root.Name, "https://", ""), "http://", ""), // remove http(s):// prefix when scanning repos
 		uuid.New().String(),
 	)
+}
+
+// withoutSourcedDigests returns the component without its core.PropertySourcedDigest properties.
+// The source of a digest is not part of the package identity, so it is left out of the SPDX-ID,
+// as it is for the digests in Files.
+func withoutSourcedDigests(c *core.Component) *core.Component {
+	cc := *c
+	cc.Properties = lo.Reject(c.Properties, func(p core.Property, _ int) bool {
+		return p.Name == core.PropertySourcedDigest
+	})
+	return &cc
 }
 
 func calcSPDXID(h Hash, v any) (string, error) {

@@ -31,6 +31,7 @@ import (
 	trivyTypes "github.com/aquasecurity/trivy/pkg/types"
 	xio "github.com/aquasecurity/trivy/pkg/x/io"
 	xos "github.com/aquasecurity/trivy/pkg/x/os"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 )
 
 const artifactVersion = 1
@@ -410,12 +411,14 @@ func (a Artifact) inspect(ctx context.Context, missingImage string, layerKeys, b
 		if err = a.cache.PutBlob(ctx, layerKey, layerInfo); err != nil {
 			return nil, xerrors.Errorf("failed to store layer: %s in cache: %w", layerKey, err)
 		}
-		if lo.IsNotEmpty(layerInfo.OS) {
-			osFound = layerInfo.OS
-		}
-		return nil, nil
+		return layerInfo.OS, nil
 
-	}, nil)
+	}, func(res any) error {
+		// To avoid race condition, merge OS info in the onResult function (main goroutine)
+		osInfo := res.(types.OS)
+		osFound.Merge(osInfo)
+		return nil
+	})
 
 	if err := p.Do(ctx); err != nil {
 		return xerrors.Errorf("pipeline error: %w", err)
@@ -462,8 +465,8 @@ func (a Artifact) inspectLayer(ctx context.Context, layer types.Layer, disabled 
 	defer composite.Cleanup()
 
 	// Walk a tar layer
-	opqDirs, whFiles, err := a.walker.Walk(cr, func(filePath string, info os.FileInfo, opener analyzer.Opener) error {
-		if err = a.analyzer.AnalyzeFile(egCtx, eg, limit, result, "", filePath, info, opener, disabled, opts); err != nil {
+	opqDirs, whFiles, walkErr := a.walker.Walk(cr, func(filePath string, info os.FileInfo, opener analyzer.Opener) error {
+		if err := a.analyzer.AnalyzeFile(egCtx, eg, limit, result, "", filePath, info, opener, disabled, opts); err != nil {
 			return xerrors.Errorf("failed to analyze %s: %w", filePath, err)
 		}
 
@@ -484,13 +487,15 @@ func (a Artifact) inspectLayer(ctx context.Context, layer types.Layer, disabled 
 
 		return nil
 	})
-	if err != nil {
-		return types.BlobInfo{}, xerrors.Errorf("walk error: %w", err)
-	}
 
-	// Wait for all the goroutine to finish and check errors
+	// errgroup cancels egCtx when an analysis goroutine fails, so the walk above can
+	// fail with context.Canceled and mask the real cause (e.g. a remote 429).
+	// Surface eg.Wait()'s error first; fall back to the walk error only when the group is clean.
 	if err = eg.Wait(); err != nil {
 		return types.BlobInfo{}, xerrors.Errorf("analyze error: %w", err)
+	}
+	if walkErr != nil {
+		return types.BlobInfo{}, xerrors.Errorf("walk error: %w", walkErr)
 	}
 
 	// Post-analysis
@@ -520,6 +525,7 @@ func (a Artifact) inspectLayer(ctx context.Context, layer types.Layer, disabled 
 		Misconfigurations: result.Misconfigurations,
 		Secrets:           result.Secrets,
 		Licenses:          result.Licenses,
+		CryptoAssets:      result.CryptoAssets,
 		CustomResources:   result.CustomResources,
 
 		// For Red Hat
@@ -538,9 +544,7 @@ func (a Artifact) diffIDs(configFile *v1.ConfigFile) []string {
 	if configFile == nil {
 		return nil
 	}
-	return lo.Map(configFile.RootFS.DiffIDs, func(diffID v1.Hash, _ int) string {
-		return diffID.String()
-	})
+	return xslices.Map(configFile.RootFS.DiffIDs, v1.Hash.String)
 }
 
 func (a Artifact) uncompressedLayer(diffID string) (string, io.ReadCloser, error) {

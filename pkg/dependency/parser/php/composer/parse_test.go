@@ -55,6 +55,32 @@ var (
 			},
 		},
 		{
+			ID:       "pear/log@1.13.3",
+			Name:     "pear/log",
+			Version:  "1.13.3",
+			Dev:      true,
+			Licenses: []string{"MIT"},
+			Locations: []ftypes.Location{
+				{
+					StartLine: 660,
+					EndLine:   719,
+				},
+			},
+		},
+		{
+			ID:       "pear/pear_exception@v1.0.2",
+			Name:     "pear/pear_exception",
+			Version:  "v1.0.2",
+			Dev:      true,
+			Licenses: []string{"BSD-2-Clause"},
+			Locations: []ftypes.Location{
+				{
+					StartLine: 720,
+					EndLine:   778,
+				},
+			},
+		},
+		{
 			ID:       "psr/http-message@1.0.1",
 			Name:     "psr/http-message",
 			Version:  "1.0.1",
@@ -133,6 +159,12 @@ var (
 			},
 		},
 		{
+			ID: "pear/log@1.13.3",
+			DependsOn: []string{
+				"pear/pear_exception@v1.0.2",
+			},
+		},
+		{
 			ID: "symfony/polyfill-intl-idn@v1.27.0",
 			DependsOn: []string{
 				"symfony/polyfill-intl-normalizer@v1.27.0",
@@ -154,6 +186,33 @@ func TestParse(t *testing.T) {
 			file:     "testdata/composer_happy.lock",
 			wantPkgs: composerPkgs,
 			wantDeps: composerDeps,
+		},
+		{
+			// "extension/foo" starts with "ext" but is a regular package, not a PHP extension
+			name: "package name starts with ext",
+			file: "testdata/composer_ext_prefix.lock",
+			wantPkgs: []ftypes.Package{
+				{
+					ID:        "acme/app@1.0.0",
+					Name:      "acme/app",
+					Version:   "1.0.0",
+					Licenses:  []string{"MIT"},
+					Locations: []ftypes.Location{{StartLine: 3, EndLine: 12}},
+				},
+				{
+					ID:        "extension/foo@1.2.0",
+					Name:      "extension/foo",
+					Version:   "1.2.0",
+					Licenses:  []string{"MIT"},
+					Locations: []ftypes.Location{{StartLine: 13, EndLine: 17}},
+				},
+			},
+			wantDeps: []ftypes.Dependency{
+				{
+					ID:        "acme/app@1.0.0",
+					DependsOn: []string{"extension/foo@1.2.0"},
+				},
+			},
 		},
 	}
 

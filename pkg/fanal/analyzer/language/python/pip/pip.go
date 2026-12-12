@@ -7,10 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/samber/lo"
 	"golang.org/x/xerrors"
 
 	goversion "github.com/aquasecurity/go-version/pkg/version"
@@ -22,6 +22,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/log"
 	"github.com/aquasecurity/trivy/pkg/utils/fsutils"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 )
 
 func init() {
@@ -86,7 +87,7 @@ func (a pipLibraryAnalyzer) PostAnalyze(ctx context.Context, input analyzer.Post
 		apps = append(apps, *app)
 		return nil
 	}); err != nil {
-		return nil, xerrors.Errorf("pip walt error: %w", err)
+		return nil, xerrors.Errorf("pip walk error: %w", err)
 	}
 
 	return &analyzer.AnalysisResult{
@@ -194,8 +195,8 @@ func (a pipLibraryAnalyzer) findSitePackagesDir(libDir string) (string, error) {
 	// Find python dir which contains `site-packages` dir
 	// First check for newer versions
 	pythonDirs := a.sortPythonDirs(entries)
-	for i := len(pythonDirs) - 1; i >= 0; i-- {
-		dir := filepath.Join(libDir, pythonDirs[i], "site-packages")
+	for _, v := range slices.Backward(pythonDirs) {
+		dir := filepath.Join(libDir, v, "site-packages")
 		if fsutils.DirExists(dir) {
 			return dir, nil
 		}
@@ -223,7 +224,7 @@ func (a pipLibraryAnalyzer) sortPythonDirs(entries []os.DirEntry) []string {
 	// Sort Python version
 	sort.Sort(goversion.Collection(pythonVers))
 
-	return lo.Map(pythonVers, func(v goversion.Version, _ int) string {
+	return xslices.Map(pythonVers, func(v goversion.Version) string {
 		return "python" + v.String()
 	})
 }

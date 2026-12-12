@@ -28,6 +28,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer/language"
 	"github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/log"
+	"github.com/aquasecurity/trivy/pkg/set"
 	"github.com/aquasecurity/trivy/pkg/utils/fsutils"
 )
 
@@ -35,7 +36,7 @@ func init() {
 	analyzer.RegisterPostAnalyzer(analyzer.TypeCargo, newCargoAnalyzer)
 }
 
-const version = 1
+const version = 2
 
 var requiredFiles = []string{
 	types.CargoLock,
@@ -74,7 +75,7 @@ func (a cargoAnalyzer) PostAnalyze(ctx context.Context, input analyzer.PostAnaly
 
 		// Parse Cargo.toml alongside Cargo.lock to identify the direct dependencies
 		if err = a.removeDevDependencies(input.FS, path.Dir(filePath), app); err != nil {
-			a.logger.Warn("Unable to parse Cargo.toml q to identify direct dependencies",
+			a.logger.Warn("Unable to parse Cargo.toml to identify direct dependencies",
 				log.FilePath(path.Join(path.Dir(filePath), types.CargoToml)), log.Err(err))
 		}
 		sort.Sort(app.Packages)
@@ -124,15 +125,33 @@ func (a cargoAnalyzer) removeDevDependencies(fsys fs.FS, dir string, app *types.
 		return pkg.ID, pkg
 	})
 
+	// IDs of packages that root and workspace packages depend on in Cargo.lock
+	lockDeps := set.New[string]()
+	for _, id := range append([]string{root}, workspaces...) {
+		if pkg, ok := pkgIDs[id]; ok {
+			lockDeps.Append(pkg.DependsOn...)
+		}
+	}
+
 	// Identify direct dependencies
 	pkgs := make(map[string]types.Package)
-	for name, constraint := range directDeps {
+	for _, dep := range directDeps {
 		for _, pkg := range app.Packages {
-			if pkg.Name != name {
+			if pkg.Name != dep.Name {
 				continue
 			}
 
-			if match, err := a.matchVersion(pkg.Version, constraint); err != nil {
+			// Root and workspace packages are not external dependencies
+			if pkg.ID == root || slices.Contains(workspaces, pkg.ID) {
+				continue
+			}
+
+			// Without a version constraint (git/path), pick the candidate from Cargo.lock
+			if dep.Constraint == "" && !lockDeps.Contains(pkg.ID) {
+				continue
+			}
+
+			if match, err := a.matchVersion(pkg.Version, dep.Constraint); err != nil {
 				a.logger.Warn("Unable to match Cargo version", log.String("package", pkg.ID), log.Err(err))
 				continue
 			} else if match {
@@ -165,7 +184,7 @@ func (a cargoAnalyzer) removeDevDependencies(fsys fs.FS, dir string, app *types.
 		// Root/workspace package may include dev dependencies in lock file, so we need to remove them.
 		pkg.DependsOn = lo.Filter(pkg.DependsOn, func(dep string, _ int) bool {
 			_, ok := pkgs[dep]
-			return ok
+			return ok || slices.Contains(workspaces, dep)
 		})
 		pkgs[pkgID] = pkg
 	}
@@ -199,20 +218,29 @@ type cargoToml struct {
 
 type Package struct {
 	Name    string `toml:"name"`
-	Version string `toml:"version"`
+	Version any    `toml:"version"`
 }
 
 type cargoTomlWorkspace struct {
 	Dependencies Dependencies `toml:"dependencies"`
 	Members      []string     `toml:"members"`
+	Package      struct {
+		Version string `toml:"version"`
+	} `toml:"package"`
 }
 
 type Dependencies map[string]any
 
+// cargoDependency is a dependency declared in Cargo.toml: the actual package name and its version constraint.
+type cargoDependency struct {
+	Name       string
+	Constraint string
+}
+
 // parseRootCargoTOML parses top-level Cargo.toml and returns dependencies.
 // It also parses workspace members and their dependencies.
-func (a cargoAnalyzer) parseRootCargoTOML(fsys fs.FS, filePath string) (string, []string, map[string]string, error) {
-	rootPkg, dependencies, members, err := a.parseCargoTOML(fsys, filePath)
+func (a cargoAnalyzer) parseRootCargoTOML(fsys fs.FS, filePath string) (string, []string, map[string]cargoDependency, error) {
+	rootPkg, dependencies, members, rootWorkspaceVersion, err := a.parseCargoTOML(fsys, filePath, "")
 	if err != nil {
 		return "", nil, nil, xerrors.Errorf("unable to parse %s: %w", filePath, err)
 	}
@@ -222,34 +250,51 @@ func (a cargoAnalyzer) parseRootCargoTOML(fsys fs.FS, filePath string) (string, 
 	var workspaces []string
 	for _, member := range members {
 		memberPath := path.Join(path.Dir(filePath), member, types.CargoToml)
-		memberPkg, memberDeps, _, err := a.parseCargoTOML(fsys, memberPath)
+
+		// Cargo workspaces can be globs:
+		// https://github.com/rust-lang/cargo/pull/3979
+		resolvedPaths, err := fs.Glob(fsys, memberPath)
 		if err != nil {
-			a.logger.Warn("Unable to parse Cargo.toml", log.String("member_path", memberPath), log.Err(err))
+			a.logger.Warn("Invalid glob pattern in Cargo.toml member paths", log.String("member_path", memberPath), log.Err(err))
 			continue
 		}
-		workspaces = append(workspaces, memberPkg)
 
-		// Member dependencies shouldn't overwrite dependencies from root cargo.toml file
-		maps.Copy(memberDeps, dependencies)
-		dependencies = memberDeps
+		if len(resolvedPaths) == 0 {
+			a.logger.Warn("Unable to find matching Cargo.toml files", log.String("member_path", memberPath))
+			continue
+		}
+
+		for _, pkg := range resolvedPaths {
+			memberPkg, memberDeps, _, _, err := a.parseCargoTOML(fsys, pkg, rootWorkspaceVersion)
+			if err != nil {
+				a.logger.Warn("Unable to parse Cargo.toml", log.String("member_path", pkg), log.Err(err))
+				continue
+			}
+			workspaces = append(workspaces, memberPkg)
+
+			// Member dependencies shouldn't overwrite dependencies from root cargo.toml file
+			maps.Copy(memberDeps, dependencies)
+			dependencies = memberDeps
+		}
 	}
 
-	deps := make(map[string]string)
+	deps := make(map[string]cargoDependency)
 	for name, value := range dependencies {
 		switch ver := value.(type) {
 		case string:
 			// e.g. regex = "1.5"
-			deps[name] = ver
+			deps[name] = cargoDependency{Name: name, Constraint: ver}
 		case map[string]any:
 			// e.g. serde = { version = "1.0", features = ["derive"] }
-			for k, v := range ver {
-				if k == "version" {
-					if vv, ok := v.(string); ok {
-						deps[name] = vv
-					}
-					break
-				}
+			// or tantivy-fst = { git = "..." } / local = { path = "..." } without a version
+			constraint, _ := ver["version"].(string)
+			// A renamed dependency (e.g. rc = { package = "rand_core" }) is keyed by its alias,
+			// so several versions of the same crate can be declared side by side.
+			pkgName, ok := ver["package"].(string)
+			if !ok {
+				pkgName = name
 			}
+			deps[name] = cargoDependency{Name: pkgName, Constraint: constraint}
 		}
 	}
 
@@ -276,6 +321,10 @@ func (a cargoAnalyzer) walkIndirectDependencies(pkg types.Package, pkgIDs, deps 
 
 // cf. https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html
 func (a cargoAnalyzer) matchVersion(currentVersion, constraint string) (bool, error) {
+	if constraint == "" {
+		return true, nil
+	}
+
 	// `` == `^` - https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#caret-requirements
 	// Add `^` for correct version comparison
 	//   - 1.2.3 -> ^1.2.3
@@ -298,24 +347,49 @@ func (a cargoAnalyzer) matchVersion(currentVersion, constraint string) (bool, er
 	return c.Check(ver), nil
 }
 
-func (a cargoAnalyzer) parseCargoTOML(fsys fs.FS, filePath string) (string, Dependencies, []string, error) {
+func (a cargoAnalyzer) parseCargoTOML(fsys fs.FS, filePath, workspaceVersion string) (string, Dependencies, []string, string, error) {
 	// Parse Cargo.toml
 	f, err := fsys.Open(filePath)
 	if err != nil {
-		return "", nil, nil, xerrors.Errorf("file open error: %w", err)
+		return "", nil, nil, "", xerrors.Errorf("file open error: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
 	var tomlFile cargoToml
+	var pkgVersion string
 	// There are cases when toml file doesn't include `Dependencies` field (then map will be nil).
 	// e.g. when only `workspace.Dependencies` are used
 	// declare `dependencies` to avoid panic
 	dependencies := Dependencies{}
 	if _, err = toml.NewDecoder(f).Decode(&tomlFile); err != nil {
-		return "", nil, nil, xerrors.Errorf("toml decode error: %w", err)
+		return "", nil, nil, "", xerrors.Errorf("toml decode error: %w", err)
 	}
 
-	pkgID := a.packageID(tomlFile)
+	// https://rust-lang.github.io/rfcs/2906-cargo-workspace-deduplicate.html
+	if workspaceVersion == "" {
+		workspaceVersion = tomlFile.Workspace.Package.Version
+	}
+
+	switch ver := tomlFile.Package.Version.(type) {
+	// In case of purely virtual cargo workspace version only lives in `workspace.package.version`
+	case nil:
+		pkgVersion = workspaceVersion
+	// We assume a proper version string was used, like: `0.1.0`
+	// Empty version is not allowed in Cargo.toml
+	// cf. https://github.com/aquasecurity/trivy/pull/10011#discussion_r2740743095
+	case string:
+		pkgVersion = ver
+	// There are cases when `package.version` uses `version.workspace = true`,
+	// which must inherit the version from `workspace.version` or workspaceVersion (from root Cargo.toml)
+	case map[string]any:
+		if verWorkspace, found := ver["workspace"]; found {
+			if wv, ok := verWorkspace.(bool); ok && wv {
+				pkgVersion = workspaceVersion
+			}
+		}
+	}
+
+	pkgID := a.packageID(tomlFile, pkgVersion)
 
 	maps.Copy(dependencies, tomlFile.Dependencies)
 
@@ -327,14 +401,14 @@ func (a cargoAnalyzer) parseCargoTOML(fsys fs.FS, filePath string) (string, Depe
 	// https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#inheriting-a-dependency-from-a-workspace
 	maps.Copy(dependencies, tomlFile.Workspace.Dependencies)
 	// https://doc.rust-lang.org/cargo/reference/workspaces.html#the-members-and-exclude-fields
-	return pkgID, dependencies, tomlFile.Workspace.Members, nil
+	return pkgID, dependencies, tomlFile.Workspace.Members, workspaceVersion, nil
 }
 
 // packageID builds PackageID by Package name and version.
 // If name is empty - use hash of cargoToml.
-func (a cargoAnalyzer) packageID(cargoToml cargoToml) string {
+func (a cargoAnalyzer) packageID(cargoToml cargoToml, pkgVersion string) string {
 	if cargoToml.Package.Name != "" {
-		return dependency.ID(types.Cargo, cargoToml.Package.Name, cargoToml.Package.Version)
+		return dependency.ID(types.Cargo, cargoToml.Package.Name, pkgVersion)
 	}
 
 	hash, err := hashstructure.Hash(cargoToml, hashstructure.FormatV2, &hashstructure.HashOptions{

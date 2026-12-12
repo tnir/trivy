@@ -1,11 +1,17 @@
 package resolvers
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
-	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aquasecurity/trivy/pkg/log"
+	xhttp "github.com/aquasecurity/trivy/pkg/x/http"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 )
 
 func Test_getPrivateRegistryTokenFromEnvVars_ErrorsWithNoEnvVarSet(t *testing.T) {
@@ -57,11 +63,37 @@ func Test_getPrivateRegistryTokenFromEnvVars_ConvertsSiteNameToEnvVar(t *testing
 	}
 }
 
+func Test_registryResolver_UnsupportedDownloadLocation(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/modules/terraform-aws-modules/s3-bucket/aws/download", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Terraform-Get", "ftp://example.com/module.zip")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	registry := httptest.NewTLSServer(mux)
+	defer registry.Close()
+
+	source := strings.TrimPrefix(registry.URL, "https://") + "/terraform-aws-modules/s3-bucket/aws"
+	opt := Options{
+		Source:         source,
+		OriginalSource: source,
+		AllowDownloads: true,
+		CacheDir:       t.TempDir(),
+		Logger:         log.WithPrefix("test"),
+		Client: &http.Client{
+			Transport: xhttp.NewTransport(xhttp.Options{Insecure: true}).Build(),
+		},
+	}
+
+	_, err := Registry.Resolve(t.Context(), nil, opt)
+	require.ErrorContains(t, err, "unsupported module location: ftp://example.com/module.zip")
+	assert.NotErrorIs(t, err, ErrNotApplicable)
+}
+
 func Test_resolveVersion(t *testing.T) {
 	makeModuleVersions := func(versions ...string) moduleVersions {
 		return moduleVersions{
 			Modules: []moduleProviderVersions{
-				{Versions: lo.Map(versions, func(v string, _ int) moduleVersion {
+				{Versions: xslices.Map(versions, func(v string) moduleVersion {
 					return moduleVersion{Version: v}
 				})},
 			},

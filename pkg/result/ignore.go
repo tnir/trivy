@@ -24,7 +24,7 @@ import (
 
 // IgnoreFinding represents an item to be ignored.
 type IgnoreFinding struct {
-	// ID is the identifier of the vulnerability, misconfiguration, secret, or license.
+	// ID is the identifier of the vulnerability, misconfiguration, secret, license, or crypto rule.
 	// e.g. CVE-2019-8331, AVD-AWS-0175, etc.
 	// required: true
 	ID string `yaml:"id"`
@@ -147,6 +147,7 @@ type IgnoreConfig struct {
 	Misconfigurations IgnoreFindings `yaml:"misconfigurations"`
 	Secrets           IgnoreFindings `yaml:"secrets"`
 	Licenses          IgnoreFindings `yaml:"licenses"`
+	Crypto            IgnoreFindings `yaml:"crypto"`
 }
 
 func (c *IgnoreConfig) MatchVulnerability(vulnID, filePath, pkgPath string, pkg *packageurl.PackageURL) *IgnoreFinding {
@@ -162,11 +163,7 @@ func (c *IgnoreConfig) MatchVulnerability(vulnID, filePath, pkgPath string, pkg 
 	return nil
 }
 
-func (c *IgnoreConfig) MatchMisconfiguration(misconfID, avdID, filePath string) *IgnoreFinding {
-	ids := []string{
-		misconfID,
-		avdID,
-	}
+func (c *IgnoreConfig) MatchMisconfiguration(ids []string, filePath string) *IgnoreFinding {
 	for _, id := range ids {
 		if f := c.Misconfigurations.Match(id, filePath, nil); f != nil {
 			return f
@@ -202,7 +199,7 @@ func (c *IgnoreConfig) MatchLicense(licenseID, filePath string) *IgnoreFinding {
 		return expr
 	}
 
-	_, err := expression.Normalize(licenseID, licensing.NormalizeLicense, matchLicenses)
+	_, err := expression.Normalize(licenseID, licensing.NormalizeLicenseExpression, matchLicenses)
 	if err != nil {
 		log.WithPrefix("ignore").Debug("Unable to normalize license expression", log.String("license", licenseID), log.Err(err))
 		return nil
@@ -218,7 +215,16 @@ func (c *IgnoreConfig) MatchLicense(licenseID, filePath string) *IgnoreFinding {
 	return nil
 }
 
+func (c *IgnoreConfig) MatchCrypto(ruleID, filePath string) *IgnoreFinding {
+	return c.Crypto.Match(ruleID, filePath, nil)
+}
+
 func ParseIgnoreFile(ctx context.Context, ignoreFile string) (IgnoreConfig, error) {
+	// An empty path explicitly disables the ignore file.
+	if ignoreFile == "" {
+		return IgnoreConfig{}, nil
+	}
+
 	var conf IgnoreConfig
 	if _, err := os.Stat(ignoreFile); errors.Is(err, fs.ErrNotExist) {
 		// .trivyignore doesn't necessarily exist
@@ -242,6 +248,7 @@ func ParseIgnoreFile(ctx context.Context, ignoreFile string) (IgnoreConfig, erro
 			Misconfigurations: ignoredFindings,
 			Secrets:           ignoredFindings,
 			Licenses:          ignoredFindings,
+			Crypto:            ignoredFindings,
 		}
 	}
 
@@ -249,6 +256,7 @@ func ParseIgnoreFile(ctx context.Context, ignoreFile string) (IgnoreConfig, erro
 	conf.Misconfigurations.Prune(ctx)
 	conf.Secrets.Prune(ctx)
 	conf.Licenses.Prune(ctx)
+	conf.Crypto.Prune(ctx)
 	conf.FilePath = filepath.ToSlash(filepath.Clean(ignoreFile))
 
 	return conf, nil
@@ -302,6 +310,9 @@ func parseIgnore(ignoreFile string) (IgnoreFindings, error) {
 			ID:        fields[0],
 			ExpiredAt: exp,
 		})
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, xerrors.Errorf("scan error: %w", err)
 	}
 
 	return ignoredFindings, nil

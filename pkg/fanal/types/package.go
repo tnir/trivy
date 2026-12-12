@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/package-url/packageurl-go"
@@ -176,6 +177,22 @@ type BuildInfo struct {
 	Arch        string   `json:",omitempty"`
 }
 
+// RepositoryClass indicates the class of repository from which the package was distributed.
+type RepositoryClass string
+
+const (
+	RepositoryClassUnknown    RepositoryClass = ""            // Unknown or not set
+	RepositoryClassOfficial   RepositoryClass = "official"    // Official OS repository (Debian, Ubuntu, Red Hat, etc.)
+	RepositoryClassThirdParty RepositoryClass = "third-party" // Third-party repository (Docker, NVIDIA, etc.)
+)
+
+// PackageRepository indicates where the package was distributed from.
+type PackageRepository struct {
+	Class RepositoryClass `json:",omitempty"`
+	// Future: Add Name field for specific repository identification (e.g., "epel", "docker")
+	// Name string `json:",omitempty"`
+}
+
 type Package struct {
 	ID                 string        `json:",omitempty"`
 	Name               string        `json:",omitempty"`
@@ -196,6 +213,9 @@ type Package struct {
 	Modularitylabel string     `json:",omitempty"` // only for Red Hat based distributions
 	BuildInfo       *BuildInfo `json:",omitempty"` // only for Red Hat
 
+	// Repository indicates where the package was distributed from.
+	Repository PackageRepository `json:",omitzero"`
+
 	Indirect     bool         `json:",omitempty"` // Deprecated: Use relationship. Kept for backward compatibility.
 	Relationship Relationship `json:",omitempty"`
 
@@ -208,18 +228,78 @@ type Package struct {
 	// Each package metadata have the file path, while the package from lock files does not have.
 	FilePath string `json:",omitempty"`
 
-	// This is required when using SPDX formats. Otherwise, it will be empty.
+	// Digest is the single digest reported before Digests was introduced. For backward
+	// compatibility, the collectors that already reported it keep populating it; new
+	// collectors fill Digests only.
+	//
+	// Deprecated: Use Digests instead.
 	Digest digest.Digest `json:",omitempty"`
+
+	// Digests holds the collected digests with the sources they were acquired from, one value
+	// per algorithm and source. Values with the same algorithm but different sources are kept
+	// apart, as they may cover different bytes.
+	Digests []digest.SourcedDigest `json:",omitempty"`
 
 	// lines from the lock file where the dependency is written
 	Locations Locations `json:",omitempty"`
 
 	// Files installed by the package
 	InstalledFiles []string `json:",omitempty"`
+
+	// AnalyzedBy indicates which analyzer detected this package.
+	// This is not a property of the package itself, but metadata about the detection process.
+	AnalyzedBy AnalyzerType `json:",omitempty"`
 }
 
 func (pkg *Package) Empty() bool {
 	return pkg.Name == "" || pkg.Version == ""
+}
+
+// SourcedDigests returns the collected digests with their acquisition sources.
+// Data produced before the sourced digests, such as a report passed to trivy convert,
+// carries the legacy single digest only. Its acquisition method was not recorded, so it is
+// reported with an unknown source instead of a guessed one.
+func (pkg *Package) SourcedDigests() []digest.SourcedDigest {
+	if len(pkg.Digests) == 0 && pkg.Digest != "" {
+		return []digest.SourcedDigest{
+			{
+				Digest: pkg.Digest,
+				Source: digest.SourceUnknown,
+			},
+		}
+	}
+	return pkg.Digests
+}
+
+// HasDigestFrom reports whether a digest acquired from the given source has been collected
+// for the package.
+func (pkg *Package) HasDigestFrom(src digest.Source) bool {
+	return slices.ContainsFunc(pkg.Digests, func(sd digest.SourcedDigest) bool {
+		return sd.Source == src
+	})
+}
+
+// AddDigests stores the digests along with the sources they were acquired from.
+// One value is kept per algorithm and source: empty values and values whose algorithm and
+// source are already stored are skipped, keeping the first one. For SourceSBOM this drops
+// further values of the same algorithm found in the document.
+func (pkg *Package) AddDigests(digests ...digest.SourcedDigest) {
+	digests = lo.Filter(digests, func(sd digest.SourcedDigest, _ int) bool {
+		return sd.Digest != ""
+	})
+	if len(digests) == 0 {
+		return
+	}
+	type key struct {
+		algorithm digest.Algorithm
+		source    digest.Source
+	}
+	pkg.Digests = lo.UniqBy(slices.Concat(pkg.Digests, digests), func(sd digest.SourcedDigest) key {
+		return key{
+			algorithm: sd.Algorithm(),
+			source:    sd.Source,
+		}
+	})
 }
 
 type Packages []Package

@@ -6,26 +6,54 @@ import (
 	iacTypes "github.com/aquasecurity/trivy/pkg/iac/types"
 )
 
+const mssqlServerType = "Microsoft.Sql/servers"
+
 func adaptMSSQLServers(deployment azure2.Deployment) (msSQlServers []database.MSSQLServer) {
-	for _, resource := range deployment.GetResourcesByType("Microsoft.Sql/servers") {
+	for _, resource := range deployment.GetResourcesByType(mssqlServerType) {
 		msSQlServers = append(msSQlServers, adaptMSSQLServer(resource, deployment))
+	}
+	if rules := orphanFirewallRules(deployment, mssqlServerType); len(rules) > 0 {
+		metadata := iacTypes.NewUnmanagedMetadata()
+		msSQlServers = append(msSQlServers, database.MSSQLServer{
+			Metadata:           metadata,
+			Server:             orphanage(rules),
+			AdministratorLogin: iacTypes.StringDefault("", metadata),
+		})
 	}
 	return msSQlServers
 }
 
 func adaptMSSQLServer(resource azure2.Resource, deployment azure2.Deployment) database.MSSQLServer {
+	properties := resource.Properties
+	administratorLogin := properties.GetMapValue("administratorLogin").AsStringValue("", resource.Metadata)
+
+	// Support for azureadAdministrator block (ARM uses administrators property)
+	var adAdmins []database.ActiveDirectoryAdministrator
+	administrators := properties.GetMapValue("administrators")
+	if administrators.Kind != azure2.KindNull {
+		login := administrators.GetMapValue("login").AsStringValue("", administrators.GetMetadata())
+		if !login.IsEmpty() {
+			adAdmins = append(adAdmins, database.ActiveDirectoryAdministrator{
+				Metadata: administrators.GetMetadata(),
+				Login:    login,
+			})
+		}
+	}
+
 	return database.MSSQLServer{
 		Metadata: resource.Metadata,
 		Server: database.Server{
 			Metadata: resource.Metadata,
 			// TODO: this property doesn't exist.
-			EnableSSLEnforcement:      resource.Properties.GetMapValue("sslEnforcement").AsBoolValue(false, resource.Metadata),
-			MinimumTLSVersion:         resource.Properties.GetMapValue("minimalTlsVersion").AsStringValue("TLSEnforcementDisabled", resource.Metadata),
-			EnablePublicNetworkAccess: resource.Properties.GetMapValue("publicNetworkAccess").AsBoolValue(false, resource.Metadata),
-			FirewallRules:             addFirewallRule(resource),
+			EnableSSLEnforcement:      properties.GetMapValue("sslEnforcement").AsBoolValue(false, resource.Metadata),
+			MinimumTLSVersion:         properties.GetMapValue("minimalTlsVersion").AsStringValue("TLSEnforcementDisabled", resource.Metadata),
+			EnablePublicNetworkAccess: properties.GetMapValue("publicNetworkAccess").AsBoolValue(false, resource.Metadata),
+			FirewallRules:             adaptFirewallRules(resource, deployment),
 		},
-		ExtendedAuditingPolicies: adaptExtendedAuditingPolicies(resource, deployment),
-		SecurityAlertPolicies:    adaptSecurityAlertPolicies(resource, deployment),
+		ExtendedAuditingPolicies:      adaptExtendedAuditingPolicies(resource, deployment),
+		SecurityAlertPolicies:         adaptSecurityAlertPolicies(resource, deployment),
+		AdministratorLogin:            administratorLogin,
+		ActiveDirectoryAdministrators: adAdmins,
 	}
 }
 

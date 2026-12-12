@@ -2,6 +2,8 @@ package ospkg
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/samber/lo"
 	"golang.org/x/xerrors"
@@ -19,6 +21,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/minimos"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/oracle"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/photon"
+	"github.com/aquasecurity/trivy/pkg/detector/ospkg/rapidfort"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/redhat"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/rocky"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/rootio"
@@ -30,6 +33,12 @@ import (
 	"github.com/aquasecurity/trivy/pkg/log"
 	"github.com/aquasecurity/trivy/pkg/types"
 )
+
+// Detector detects OS package vulnerabilities.
+type Detector struct {
+	target types.ScanTarget
+	driver driver.Driver
+}
 
 var (
 	// ErrUnsupportedOS defines error for unsupported OS
@@ -60,36 +69,82 @@ var (
 		ftypes.CoreOS:             coreos.NewScanner(),
 	}
 
-	// providers dynamically generate drivers based on package information
+	// suppliers dynamically generate drivers based on package information
 	// and environment detection. They are tried before standard OS-specific drivers.
-	providers = []driver.Provider{
-		rootio.Provider,
-		seal.Provider,
+	suppliers = []driver.Supplier{
+		rapidfort.Supplier,
+		rootio.Supplier,
+		seal.Supplier,
 	}
 )
 
-// RegisterDriver is defined for extensibility and not supposed to be used in Trivy.
-func RegisterDriver(name ftypes.OSType, drv driver.Driver) {
-	drivers[name] = drv
+// resolver holds the candidate drivers and suppliers and resolves one for a scan target.
+type resolver struct {
+	drivers   map[ftypes.OSType]driver.Driver
+	suppliers []driver.Supplier
+}
+
+// Option configures a Detector. Options are provided for extensibility by users
+// of Trivy as a library and are not used within Trivy itself.
+type Option func(*resolver)
+
+// WithDriver registers a driver for the given OS family, overriding the default one.
+func WithDriver(family ftypes.OSType, drv driver.Driver) Option {
+	return func(r *resolver) {
+		r.drivers[family] = drv
+	}
+}
+
+// WithSupplier registers an additional supplier. It takes priority over the
+// built-in suppliers and the standard OS-specific drivers. When called multiple
+// times, the most recently registered supplier is tried first.
+func WithSupplier(supplier driver.Supplier) Option {
+	return func(r *resolver) {
+		r.suppliers = slices.Insert(r.suppliers, 0, supplier)
+	}
+}
+
+// NewDetector creates a new Detector for the given scan target
+func NewDetector(target types.ScanTarget, opts ...Option) (*Detector, error) {
+	r := &resolver{
+		drivers:   maps.Clone(drivers),
+		suppliers: slices.Clone(suppliers),
+	}
+	for _, opt := range opts {
+		opt(r)
+	}
+
+	drv, err := r.resolve(target.OS, target.Packages)
+	if err != nil {
+		return nil, err
+	}
+	return &Detector{
+		target: target,
+		driver: drv,
+	}, nil
 }
 
 // Detect detects the vulnerabilities
-func Detect(ctx context.Context, target types.ScanTarget, _ types.ScanOptions) ([]types.DetectedVulnerability, bool, error) {
-	ctx = log.WithContextPrefix(ctx, string(target.OS.Family))
+func (d *Detector) Detect(ctx context.Context) ([]types.DetectedVulnerability, bool, error) {
+	ctx = log.WithContextPrefix(ctx, string(d.target.OS.Family))
 
-	d, err := newDriver(target.OS.Family, target.Packages)
-	if err != nil {
-		return nil, false, ErrUnsupportedOS
-	}
+	eosl := !d.driver.IsSupportedVersion(ctx, d.target.OS.Family, d.target.OS.Name)
 
-	eosl := !d.IsSupportedVersion(ctx, target.OS.Family, target.OS.Name)
-
-	// Package `gpg-pubkey` doesn't use the correct version.
-	// We don't need to find vulnerabilities for this package.
-	filteredPkgs := lo.Filter(target.Packages, func(pkg ftypes.Package, _ int) bool {
+	// gpg-pubkey does not carry a real version.
+	// Matching it against any advisory is meaningless, for every driver.
+	pkgs := lo.Filter(d.target.Packages, func(pkg ftypes.Package, _ int) bool {
 		return pkg.Name != "gpg-pubkey"
 	})
-	vulns, err := d.Detect(ctx, target.OS.Name, target.Repository, filteredPkgs)
+
+	// By default, drop packages installed from third-party repositories such as EPEL or
+	// Docker: an OS vendor's advisories do not describe them. A driver whose own feed
+	// covers those packages (Echo, Seal, RapidFort) implements PackageFilter to keep them instead.
+	filterFunc := driver.DropThirdPartyPackages
+	if f, ok := d.driver.(driver.PackageFilter); ok {
+		filterFunc = f.FilterPackages
+	}
+
+	vulns, err := d.driver.Detect(ctx, d.target.OS.Name, d.target.Repository, filterFunc(ctx, pkgs))
 	if err != nil {
 		return nil, false, xerrors.Errorf("failed detection: %w", err)
 	}
@@ -97,19 +152,19 @@ func Detect(ctx context.Context, target types.ScanTarget, _ types.ScanOptions) (
 	return vulns, eosl, nil
 }
 
-func newDriver(osFamily ftypes.OSType, pkgs []ftypes.Package) (driver.Driver, error) {
-	// Try providers first
-	for _, provider := range providers {
-		if d := provider(osFamily, pkgs); d != nil {
+func (r *resolver) resolve(os ftypes.OS, pkgs []ftypes.Package) (driver.Driver, error) {
+	// Try suppliers first
+	for _, supplier := range r.suppliers {
+		if d := supplier(os, pkgs); d != nil {
 			return d, nil
 		}
 	}
 
 	// Fall back to standard drivers
-	if d, ok := drivers[osFamily]; ok {
+	if d, ok := r.drivers[os.Family]; ok {
 		return d, nil
 	}
 
-	log.Warn("Unsupported os", log.String("family", string(osFamily)))
+	log.Warn("Unsupported os", log.String("family", string(os.Family)))
 	return nil, ErrUnsupportedOS
 }

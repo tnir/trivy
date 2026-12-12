@@ -7,13 +7,13 @@ import (
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/package-url/packageurl-go"
-	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	dtypes "github.com/aquasecurity/trivy-db/pkg/types"
 	"github.com/aquasecurity/trivy-db/pkg/vulnsrc/vulnerability"
 	"github.com/aquasecurity/trivy/pkg/clock"
+	"github.com/aquasecurity/trivy/pkg/digest"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/report"
 	"github.com/aquasecurity/trivy/pkg/sbom/core"
@@ -187,6 +187,16 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Licenses:        []string{"GPLv3+"},
 								Maintainer:      "CentOS",
 								Digest:          "md5:7459cec61bb4d1b0ca8107e25e0dd005",
+								Digests: []digest.SourcedDigest{
+									{
+										Digest: "md5:7459cec61bb4d1b0ca8107e25e0dd005",
+										Source: digest.SourceRPMSigMD5,
+									},
+									{
+										Digest: "sha256:cf7b0f1d1a1e9b3e5b6b7e8f9a0b1c2d3e4f5061728394a5b6c7d8e9f0a1b2c3",
+										Source: digest.SourceUnknown,
+									},
+								},
 							},
 						},
 						Vulnerabilities: []types.DetectedVulnerability{
@@ -227,8 +237,8 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 											V3Score:  5.3,
 										},
 									},
-									PublishedDate:    lo.ToPtr(time.Date(2018, 12, 31, 19, 29, 0, 0, time.UTC)),
-									LastModifiedDate: lo.ToPtr(time.Date(2019, 10, 31, 1, 15, 0, 0, time.UTC)),
+									PublishedDate:    new(time.Date(2018, 12, 31, 19, 29, 0, 0, time.UTC)),
+									LastModifiedDate: new(time.Date(2019, 10, 31, 1, 15, 0, 0, time.UTC)),
 								},
 							},
 						},
@@ -327,10 +337,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				},
 			},
 			want: &cdx.BOM{
-				XMLNS:        "http://cyclonedx.org/schema/bom/1.6",
+				XMLNS:        "http://cyclonedx.org/schema/bom/1.7",
 				BOMFormat:    "CycloneDX",
-				SpecVersion:  cdx.SpecVersion1_6,
-				JSONSchema:   "http://cyclonedx.org/schema/bom-1.6.schema.json",
+				SpecVersion:  cdx.SpecVersion1_7,
+				JSONSchema:   "http://cyclonedx.org/schema/bom-1.7.schema.json",
 				SerialNumber: "urn:uuid:3ff14136-e09f-4df9-80ea-000000000014",
 				Version:      1,
 				Metadata: &cdx.Metadata{
@@ -350,8 +360,8 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					Component: &cdx.Component{
 						Type:       cdx.ComponentTypeContainer,
-						BOMRef:     "pkg:oci/rails@sha256%3Aa27fd8080b517143cbbbab9dfb7c8571c40d67d534bbdee55bd6c473f432b177?arch=arm64&repository_url=index.docker.io%2Flibrary%2Frails",
-						PackageURL: "pkg:oci/rails@sha256%3Aa27fd8080b517143cbbbab9dfb7c8571c40d67d534bbdee55bd6c473f432b177?arch=arm64&repository_url=index.docker.io%2Flibrary%2Frails",
+						BOMRef:     "pkg:oci/rails@sha256:a27fd8080b517143cbbbab9dfb7c8571c40d67d534bbdee55bd6c473f432b177?arch=arm64&repository_url=index.docker.io%2Flibrary%2Frails",
+						PackageURL: "pkg:oci/rails@sha256:a27fd8080b517143cbbbab9dfb7c8571c40d67d534bbdee55bd6c473f432b177?arch=arm64&repository_url=index.docker.io%2Flibrary%2Frails",
 						Name:       "rails:latest",
 						Properties: &[]cdx.Property{
 							{
@@ -585,6 +595,14 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Value: "centos",
 							},
 							{
+								Name:  "aquasecurity:trivy:SourcedDigest",
+								Value: "rpm-sigmd5:md5:7459cec61bb4d1b0ca8107e25e0dd005",
+							},
+							{
+								Name:  "aquasecurity:trivy:SourcedDigest",
+								Value: "unknown:sha256:cf7b0f1d1a1e9b3e5b6b7e8f9a0b1c2d3e4f5061728394a5b6c7d8e9f0a1b2c3",
+							},
+							{
 								Name:  "aquasecurity:trivy:SrcName",
 								Value: "binutils",
 							},
@@ -601,6 +619,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 							{
 								Algorithm: cdx.HashAlgoMD5,
 								Value:     "7459cec61bb4d1b0ca8107e25e0dd005",
+							},
+							{
+								Algorithm: cdx.HashAlgoSHA256,
+								Value:     "cf7b0f1d1a1e9b3e5b6b7e8f9a0b1c2d3e4f5061728394a5b6c7d8e9f0a1b2c3",
 							},
 						},
 					},
@@ -647,7 +669,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					{
 						Ref:          "3ff14136-e09f-4df9-80ea-000000000013",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 					{
 						Ref: "pkg:gem/actioncontroller@7.0.0",
@@ -657,14 +679,14 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					{
 						Ref:          "pkg:golang/golang.org/x/crypto@v0.0.0-20210421170649-83a5a9bb288b",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 					{
 						Ref:          "pkg:nuget/Newtonsoft.Json@9.0.1",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 					{
-						Ref: "pkg:oci/rails@sha256%3Aa27fd8080b517143cbbbab9dfb7c8571c40d67d534bbdee55bd6c473f432b177?arch=arm64&repository_url=index.docker.io%2Flibrary%2Frails",
+						Ref: "pkg:oci/rails@sha256:a27fd8080b517143cbbbab9dfb7c8571c40d67d534bbdee55bd6c473f432b177?arch=arm64&repository_url=index.docker.io%2Flibrary%2Frails",
 						Dependencies: &[]string{
 							"3ff14136-e09f-4df9-80ea-000000000002",
 							"3ff14136-e09f-4df9-80ea-000000000004",
@@ -675,7 +697,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					{
 						Ref:          "pkg:rpm/centos/binutils@2.30-93.el8?arch=aarch64&distro=centos-8.3.2011",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 				},
 				Vulnerabilities: &[]cdx.Vulnerability{
@@ -691,7 +713,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 									Name: string(vulnerability.NVD),
 									URL:  "",
 								},
-								Score:    lo.ToPtr(4.3),
+								Score:    new(4.3),
 								Severity: cdx.SeverityMedium,
 								Method:   cdx.ScoringMethodCVSSv2,
 								Vector:   "AV:N/AC:M/Au:N/C:N/I:N/A:P",
@@ -701,7 +723,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 									Name: string(vulnerability.NVD),
 									URL:  "",
 								},
-								Score:    lo.ToPtr(5.5),
+								Score:    new(5.5),
 								Severity: cdx.SeverityMedium,
 								Method:   cdx.ScoringMethodCVSSv3,
 								Vector:   "CVSS:3.0/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H",
@@ -711,7 +733,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 									Name: string(vulnerability.RedHatOVAL),
 									URL:  "",
 								},
-								Score:    lo.ToPtr(5.3),
+								Score:    new(5.3),
 								Severity: cdx.SeverityMedium,
 								Method:   cdx.ScoringMethodCVSSv3,
 								Vector:   "CVSS:3.0/AV:L/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:L",
@@ -913,8 +935,8 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 										"  extraPrefix http://www.openwall.com/lists/oss-security/2022/02/11/5",
 										"https://access.redhat.com/security/cve/CVE-2022-23633 (extra suffix)",
 									},
-									PublishedDate:    lo.ToPtr(time.Date(2022, 2, 11, 21, 15, 0, 0, time.UTC)),
-									LastModifiedDate: lo.ToPtr(time.Date(2022, 2, 22, 21, 47, 0, 0, time.UTC)),
+									PublishedDate:    new(time.Date(2022, 2, 11, 21, 15, 0, 0, time.UTC)),
+									LastModifiedDate: new(time.Date(2022, 2, 22, 21, 47, 0, 0, time.UTC)),
 								},
 							},
 							{
@@ -957,8 +979,8 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 										"http://www.openwall.com/lists/oss-security/2022/02/11/5",
 										"https://access.redhat.com/security/cve/CVE-2022-23633",
 									},
-									PublishedDate:    lo.ToPtr(time.Date(2022, 2, 11, 21, 15, 0, 0, time.UTC)),
-									LastModifiedDate: lo.ToPtr(time.Date(2022, 2, 22, 21, 47, 0, 0, time.UTC)),
+									PublishedDate:    new(time.Date(2022, 2, 11, 21, 15, 0, 0, time.UTC)),
+									LastModifiedDate: new(time.Date(2022, 2, 22, 21, 47, 0, 0, time.UTC)),
 								},
 							},
 						},
@@ -966,10 +988,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				},
 			},
 			want: &cdx.BOM{
-				XMLNS:        "http://cyclonedx.org/schema/bom/1.6",
+				XMLNS:        "http://cyclonedx.org/schema/bom/1.7",
 				BOMFormat:    "CycloneDX",
-				SpecVersion:  cdx.SpecVersion1_6,
-				JSONSchema:   "http://cyclonedx.org/schema/bom-1.6.schema.json",
+				SpecVersion:  cdx.SpecVersion1_7,
+				JSONSchema:   "http://cyclonedx.org/schema/bom-1.7.schema.json",
 				SerialNumber: "urn:uuid:3ff14136-e09f-4df9-80ea-000000000007",
 				Version:      1,
 				Metadata: &cdx.Metadata{
@@ -1102,6 +1124,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Value: "centos",
 							},
 							{
+								Name:  "aquasecurity:trivy:SourcedDigest",
+								Value: "unknown:md5:483792b8b5f9eb8be7dc4407733118d0",
+							},
+							{
 								Name:  "aquasecurity:trivy:SrcEpoch",
 								Value: "1",
 							},
@@ -1148,6 +1174,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Value: "centos",
 							},
 							{
+								Name:  "aquasecurity:trivy:SourcedDigest",
+								Value: "unknown:md5:969b3c9231627022f8bf7ac70de807a1",
+							},
+							{
 								Name:  "aquasecurity:trivy:SrcName",
 								Value: "glibc",
 							},
@@ -1185,11 +1215,11 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					{
 						Ref:          "pkg:gem/actionpack@7.0.0",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 					{
 						Ref:          "pkg:gem/actionpack@7.0.1",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 					{
 						Ref: "pkg:rpm/centos/acl@2.2.53-1.el8?arch=aarch64&distro=centos-8.3.2011&epoch=1",
@@ -1199,7 +1229,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					{
 						Ref:          "pkg:rpm/centos/glibc@2.28-151.el8?arch=aarch64&distro=centos-8.3.2011",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 				},
 				Vulnerabilities: &[]cdx.Vulnerability{
@@ -1215,7 +1245,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Source: &cdx.Source{
 									Name: string(vulnerability.NVD),
 								},
-								Score:    lo.ToPtr(9.7),
+								Score:    new(9.7),
 								Severity: cdx.SeverityHigh,
 								Method:   cdx.ScoringMethodCVSSv2,
 								Vector:   "AV:N/AC:L/Au:N/C:C/I:P/A:C",
@@ -1224,7 +1254,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Source: &cdx.Source{
 									Name: string(vulnerability.NVD),
 								},
-								Score:    lo.ToPtr(5.9),
+								Score:    new(5.9),
 								Severity: cdx.SeverityMedium,
 								Method:   cdx.ScoringMethodCVSSv31,
 								Vector:   "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
@@ -1233,7 +1263,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Source: &cdx.Source{
 									Name: string(vulnerability.RedHat),
 								},
-								Score:    lo.ToPtr(5.9),
+								Score:    new(5.9),
 								Severity: cdx.SeverityLow,
 								Method:   cdx.ScoringMethodCVSSv31,
 								Vector:   "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
@@ -1354,10 +1384,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				},
 			},
 			want: &cdx.BOM{
-				XMLNS:        "http://cyclonedx.org/schema/bom/1.6",
+				XMLNS:        "http://cyclonedx.org/schema/bom/1.7",
 				BOMFormat:    "CycloneDX",
-				SpecVersion:  cdx.SpecVersion1_6,
-				JSONSchema:   "http://cyclonedx.org/schema/bom-1.6.schema.json",
+				SpecVersion:  cdx.SpecVersion1_7,
+				JSONSchema:   "http://cyclonedx.org/schema/bom-1.7.schema.json",
 				SerialNumber: "urn:uuid:3ff14136-e09f-4df9-80ea-000000000007",
 				Version:      1,
 				Metadata: &cdx.Metadata{
@@ -1492,15 +1522,15 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					{
 						Ref:          "pkg:gem/actioncable@6.1.4.1",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 					{
 						Ref:          "pkg:maven/org.springframework/spring-web@5.3.22",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 					{
 						Ref:          "pkg:npm/%40babel/helper-string-parser@7.23.4",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 				},
 			},
@@ -1567,15 +1597,17 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 									},
 									CVSS: dtypes.VendorCVSS{
 										vulnerability.GHSA: dtypes.CVSS{
-											V3Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
-											V3Score:  7.5,
+											V3Vector:  "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+											V3Score:   7.5,
+											V40Vector: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N",
+											V40Score:  8.7,
 										},
 									},
 									References: []string{
 										"https://access.redhat.com/security/cve/CVE-2022-42003",
 									},
-									PublishedDate:    lo.ToPtr(time.Date(2022, 10, 2, 5, 15, 0, 0, time.UTC)),
-									LastModifiedDate: lo.ToPtr(time.Date(2022, 12, 20, 10, 15, 0, 0, time.UTC)),
+									PublishedDate:    new(time.Date(2022, 10, 2, 5, 15, 0, 0, time.UTC)),
+									LastModifiedDate: new(time.Date(2022, 12, 20, 10, 15, 0, 0, time.UTC)),
 								},
 							},
 						},
@@ -1584,10 +1616,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				BOM: testSBOM(),
 			},
 			want: &cdx.BOM{
-				XMLNS:        "http://cyclonedx.org/schema/bom/1.6",
+				XMLNS:        "http://cyclonedx.org/schema/bom/1.7",
 				BOMFormat:    "CycloneDX",
-				SpecVersion:  cdx.SpecVersion1_6,
-				JSONSchema:   "http://cyclonedx.org/schema/bom-1.6.schema.json",
+				SpecVersion:  cdx.SpecVersion1_7,
+				JSONSchema:   "http://cyclonedx.org/schema/bom-1.7.schema.json",
 				SerialNumber: "urn:uuid:3ff14136-e09f-4df9-80ea-000000000001",
 				Version:      1,
 				Metadata: &cdx.Metadata{
@@ -1650,10 +1682,19 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Source: &cdx.Source{
 									Name: string(vulnerability.GHSA),
 								},
-								Score:    lo.ToPtr(7.5),
+								Score:    new(7.5),
 								Severity: cdx.SeverityHigh,
 								Method:   cdx.ScoringMethodCVSSv31,
 								Vector:   "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+							},
+							{
+								Source: &cdx.Source{
+									Name: string(vulnerability.GHSA),
+								},
+								Score:    new(8.7),
+								Severity: cdx.SeverityHigh,
+								Method:   cdx.ScoringMethodCVSSv4,
+								Vector:   "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N",
 							},
 						},
 						Description: "In FasterXML jackson-databind before versions 2.13.4.1 and 2.12.17.1, resource exhaustion can occur because of a lack of a check in primitive value deserializers to avoid deep wrapper array nesting, when the UNWRAP_SINGLE_VALUE_ARRAYS feature is enabled.",
@@ -1689,7 +1730,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					{
 						Ref:          "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.13.4.1",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 				},
 			},
@@ -1783,8 +1824,8 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 										"http://www.openwall.com/lists/oss-security/2023/06/12/3",
 										"https://github.com/advisories/GHSA-xm2m-2q6h-22jw",
 									},
-									PublishedDate:    lo.ToPtr(time.Date(2023, 6, 12, 16, 15, 0, 0, time.UTC)),
-									LastModifiedDate: lo.ToPtr(time.Date(2023, 6, 21, 2, 20, 0, 0, time.UTC)),
+									PublishedDate:    new(time.Date(2023, 6, 12, 16, 15, 0, 0, time.UTC)),
+									LastModifiedDate: new(time.Date(2023, 6, 21, 2, 20, 0, 0, time.UTC)),
 								},
 							},
 							{
@@ -1834,8 +1875,8 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 										"http://www.openwall.com/lists/oss-security/2023/06/12/3",
 										"https://github.com/advisories/GHSA-xm2m-2q6h-22jw",
 									},
-									PublishedDate:    lo.ToPtr(time.Date(2023, 6, 12, 16, 15, 0, 0, time.UTC)),
-									LastModifiedDate: lo.ToPtr(time.Date(2023, 6, 21, 2, 20, 0, 0, time.UTC)),
+									PublishedDate:    new(time.Date(2023, 6, 12, 16, 15, 0, 0, time.UTC)),
+									LastModifiedDate: new(time.Date(2023, 6, 21, 2, 20, 0, 0, time.UTC)),
 								},
 							},
 						},
@@ -1843,10 +1884,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				},
 			},
 			want: &cdx.BOM{
-				XMLNS:        "http://cyclonedx.org/schema/bom/1.6",
+				XMLNS:        "http://cyclonedx.org/schema/bom/1.7",
 				BOMFormat:    "CycloneDX",
-				SpecVersion:  cdx.SpecVersion1_6,
-				JSONSchema:   "http://cyclonedx.org/schema/bom-1.6.schema.json",
+				SpecVersion:  cdx.SpecVersion1_7,
+				JSONSchema:   "http://cyclonedx.org/schema/bom-1.7.schema.json",
 				SerialNumber: "urn:uuid:3ff14136-e09f-4df9-80ea-000000000004",
 				Version:      1,
 				Metadata: &cdx.Metadata{
@@ -1924,11 +1965,11 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					{
 						Ref:          "pkg:maven/org.apache.nifi/nifi-dbcp-base@1.20.0",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 					{
 						Ref:          "pkg:maven/org.apache.nifi/nifi-hikari-dbcp-service@1.20.0",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 				},
 				Vulnerabilities: &[]cdx.Vulnerability{
@@ -1944,7 +1985,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Source: &cdx.Source{
 									Name: string(vulnerability.GHSA),
 								},
-								Score:    lo.ToPtr(8.8),
+								Score:    new(8.8),
 								Severity: cdx.SeverityHigh,
 								Method:   cdx.ScoringMethodCVSSv31,
 								Vector:   "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
@@ -1953,13 +1994,13 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 								Source: &cdx.Source{
 									Name: string(vulnerability.NVD),
 								},
-								Score:    lo.ToPtr(8.8),
+								Score:    new(8.8),
 								Severity: cdx.SeverityHigh,
 								Method:   cdx.ScoringMethodCVSSv31,
 								Vector:   "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
 							},
 						},
-						CWEs:        lo.ToPtr([]int{94}),
+						CWEs:        new([]int{94}),
 						Description: "The DBCPConnectionPool and HikariCPConnectionPool Controller Services in Apache NiFi 0.0.2 through 1.21.0...",
 						Advisories: &[]cdx.Advisory{
 							{
@@ -2033,10 +2074,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				},
 			},
 			want: &cdx.BOM{
-				XMLNS:        "http://cyclonedx.org/schema/bom/1.6",
+				XMLNS:        "http://cyclonedx.org/schema/bom/1.7",
 				BOMFormat:    "CycloneDX",
-				SpecVersion:  cdx.SpecVersion1_6,
-				JSONSchema:   "http://cyclonedx.org/schema/bom-1.6.schema.json",
+				SpecVersion:  cdx.SpecVersion1_7,
+				JSONSchema:   "http://cyclonedx.org/schema/bom-1.7.schema.json",
 				SerialNumber: "urn:uuid:3ff14136-e09f-4df9-80ea-000000000003",
 				Version:      1,
 				Metadata: &cdx.Metadata{
@@ -2110,7 +2151,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 					},
 					{
 						Ref:          "pkg:npm/ruby-typeprof@0.20.1",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 				},
 			},
@@ -2124,10 +2165,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				Results:       types.Results{},
 			},
 			want: &cdx.BOM{
-				XMLNS:        "http://cyclonedx.org/schema/bom/1.6",
+				XMLNS:        "http://cyclonedx.org/schema/bom/1.7",
 				BOMFormat:    "CycloneDX",
-				SpecVersion:  cdx.SpecVersion1_6,
-				JSONSchema:   "http://cyclonedx.org/schema/bom-1.6.schema.json",
+				SpecVersion:  cdx.SpecVersion1_7,
+				JSONSchema:   "http://cyclonedx.org/schema/bom-1.7.schema.json",
 				SerialNumber: "urn:uuid:3ff14136-e09f-4df9-80ea-000000000002",
 				Version:      1,
 				Metadata: &cdx.Metadata{
@@ -2162,7 +2203,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				Dependencies: &[]cdx.Dependency{
 					{
 						Ref:          "3ff14136-e09f-4df9-80ea-000000000001",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 				},
 			},
@@ -2177,10 +2218,10 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				BOM:           testSBOMWithoutRoot(),
 			},
 			want: &cdx.BOM{
-				XMLNS:        "http://cyclonedx.org/schema/bom/1.6",
+				XMLNS:        "http://cyclonedx.org/schema/bom/1.7",
 				BOMFormat:    "CycloneDX",
-				SpecVersion:  cdx.SpecVersion1_6,
-				JSONSchema:   "http://cyclonedx.org/schema/bom-1.6.schema.json",
+				SpecVersion:  cdx.SpecVersion1_7,
+				JSONSchema:   "http://cyclonedx.org/schema/bom-1.7.schema.json",
 				SerialNumber: "urn:uuid:3ff14136-e09f-4df9-80ea-000000000001",
 				Version:      1,
 				Metadata: &cdx.Metadata{
@@ -2223,7 +2264,7 @@ func TestMarshaler_MarshalReport(t *testing.T) {
 				Dependencies: &[]cdx.Dependency{
 					{
 						Ref:          "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.13.4.1",
-						Dependencies: lo.ToPtr([]string{}),
+						Dependencies: new([]string{}),
 					},
 				},
 			},
@@ -2258,6 +2299,19 @@ func TestMarshaler_Licenses(t *testing.T) {
 				cdx.LicenseChoice{
 					License: &cdx.License{
 						ID: "MIT",
+					},
+				},
+			},
+		},
+		{
+			name: "SPDX ID with non-canonical case",
+			licenses: []string{
+				"BSD-3-clause~Sun",
+			},
+			want: &cdx.Licenses{
+				cdx.LicenseChoice{
+					License: &cdx.License{
+						ID: "BSD-3-Clause-Sun",
 					},
 				},
 			},

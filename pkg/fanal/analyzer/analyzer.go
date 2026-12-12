@@ -17,10 +17,13 @@ import (
 	"golang.org/x/xerrors"
 
 	fos "github.com/aquasecurity/trivy/pkg/fanal/analyzer/os"
-	"github.com/aquasecurity/trivy/pkg/fanal/types"
+	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
+	"github.com/aquasecurity/trivy/pkg/licensing"
 	"github.com/aquasecurity/trivy/pkg/log"
 	"github.com/aquasecurity/trivy/pkg/misconf"
+	"github.com/aquasecurity/trivy/pkg/types"
 	xio "github.com/aquasecurity/trivy/pkg/x/io"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 )
 
 var (
@@ -45,7 +48,7 @@ type AnalyzerOptions struct {
 	Parallel             int
 	FilePatterns         []string
 	DisabledAnalyzers    []Type
-	DetectionPriority    types.DetectionPriority
+	DetectionPriority    ftypes.DetectionPriority
 	MisconfScannerOption misconf.ScannerOption
 	SecretScannerOption  SecretScannerOption
 	LicenseScannerOption LicenseScannerOption
@@ -133,7 +136,7 @@ type AnalyzerGroup struct {
 	analyzers         []analyzer
 	postAnalyzers     []PostAnalyzer
 	filePatterns      map[Type]FilePatterns
-	detectionPriority types.DetectionPriority
+	detectionPriority ftypes.DetectionPriority
 }
 
 ///////////////////////////
@@ -169,17 +172,21 @@ func (f FilePatterns) Match(filePath string) bool {
 type AnalysisOptions struct {
 	Offline      bool
 	FileChecksum bool
+
+	// MavenMirrors maps a Maven repository URL to an ordered list of fallback mirror URLs.
+	MavenMirrors map[string][]string
 }
 
 type AnalysisResult struct {
 	m                    sync.Mutex
-	OS                   types.OS
-	Repository           *types.Repository
-	PackageInfos         []types.PackageInfo
-	Applications         []types.Application
-	Misconfigurations    []types.Misconfiguration
-	Secrets              []types.Secret
-	Licenses             []types.LicenseFile
+	OS                   ftypes.OS
+	Repository           *ftypes.Repository
+	PackageInfos         []ftypes.PackageInfo
+	Applications         []ftypes.Application
+	Misconfigurations    []ftypes.Misconfiguration
+	Secrets              []ftypes.Secret
+	Licenses             []ftypes.LicenseFile
+	CryptoAssets         []ftypes.CryptoAsset
 	SystemInstalledFiles []string // A list of files installed by OS package manager
 
 	// Digests contains SHA-256 digests of unpackaged files
@@ -187,11 +194,11 @@ type AnalysisResult struct {
 	Digests map[string]string
 
 	// For Red Hat
-	BuildInfo *types.BuildInfo
+	BuildInfo *ftypes.BuildInfo
 
 	// CustomResources hold analysis results from custom analyzers.
 	// It is for extensibility and not used in OSS.
-	CustomResources []types.CustomResource
+	CustomResources []ftypes.CustomResource
 }
 
 func NewAnalysisResult() *AnalysisResult {
@@ -201,7 +208,7 @@ func NewAnalysisResult() *AnalysisResult {
 
 func (r *AnalysisResult) isEmpty() bool {
 	return lo.IsEmpty(r.OS) && r.Repository == nil && len(r.PackageInfos) == 0 && len(r.Applications) == 0 &&
-		len(r.Misconfigurations) == 0 && len(r.Secrets) == 0 && len(r.Licenses) == 0 && len(r.SystemInstalledFiles) == 0 &&
+		len(r.Misconfigurations) == 0 && len(r.Secrets) == 0 && len(r.Licenses) == 0 && len(r.CryptoAssets) == 0 && len(r.SystemInstalledFiles) == 0 &&
 		r.BuildInfo == nil && len(r.Digests) == 0 && len(r.CustomResources) == 0
 }
 
@@ -264,6 +271,9 @@ func (r *AnalysisResult) Sort() {
 
 		return r.Licenses[i].Type < r.Licenses[j].Type
 	})
+
+	// Cryptographic assets
+	slices.SortStableFunc(r.CryptoAssets, ftypes.CompareCryptoAssets)
 }
 
 func (r *AnalysisResult) Merge(newResult *AnalysisResult) {
@@ -286,6 +296,7 @@ func (r *AnalysisResult) Merge(newResult *AnalysisResult) {
 	}
 
 	if len(newResult.Applications) > 0 {
+		normalizeApplicationsLicenses(newResult.Applications)
 		r.Applications = append(r.Applications, newResult.Applications...)
 	}
 
@@ -297,6 +308,7 @@ func (r *AnalysisResult) Merge(newResult *AnalysisResult) {
 	r.Misconfigurations = append(r.Misconfigurations, newResult.Misconfigurations...)
 	r.Secrets = append(r.Secrets, newResult.Secrets...)
 	r.Licenses = append(r.Licenses, newResult.Licenses...)
+	r.CryptoAssets = append(r.CryptoAssets, newResult.CryptoAssets...)
 	r.SystemInstalledFiles = append(r.SystemInstalledFiles, newResult.SystemInstalledFiles...)
 
 	if newResult.BuildInfo != nil {
@@ -318,6 +330,43 @@ func (r *AnalysisResult) Merge(newResult *AnalysisResult) {
 	r.CustomResources = append(r.CustomResources, newResult.CustomResources...)
 }
 
+// setAnalyzedBy sets the AnalyzedBy field for all packages in the result.
+func (r *AnalysisResult) setAnalyzedBy(analyzerType Type) {
+	if r == nil {
+		return
+	}
+	for i := range r.PackageInfos {
+		for j := range r.PackageInfos[i].Packages {
+			r.PackageInfos[i].Packages[j].AnalyzedBy = analyzerType
+		}
+	}
+	for i := range r.Applications {
+		for j := range r.Applications[i].Packages {
+			r.Applications[i].Packages[j].AnalyzedBy = analyzerType
+		}
+	}
+}
+
+// analyze runs the analyzer and sets AnalyzedBy on the result.
+func (ag AnalyzerGroup) analyze(ctx context.Context, a analyzer, input AnalysisInput) (*AnalysisResult, error) {
+	result, err := a.Analyze(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	result.setAnalyzedBy(a.Type())
+	return result, nil
+}
+
+// postAnalyze runs the post-analyzer and sets AnalyzedBy on the result.
+func (ag AnalyzerGroup) postAnalyze(ctx context.Context, a PostAnalyzer, input PostAnalysisInput) (*AnalysisResult, error) {
+	result, err := a.PostAnalyze(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	result.setAnalyzedBy(a.Type())
+	return result, nil
+}
+
 func belongToGroup(groupName Group, analyzerType Type, disabledAnalyzers []Type, analyzer any) bool {
 	if slices.Contains(disabledAnalyzers, analyzerType) {
 		return false
@@ -332,6 +381,14 @@ func belongToGroup(groupName Group, analyzerType Type, disabledAnalyzers []Type,
 	}
 
 	return true
+}
+
+func normalizeApplicationsLicenses(applications []ftypes.Application) {
+	for i, app := range applications {
+		for j, pkg := range app.Packages {
+			applications[i].Packages[j].Licenses = licensing.NormalizeLicenses(pkg.Licenses)
+		}
+	}
 }
 
 const separator = ":"
@@ -441,6 +498,9 @@ func (ag AnalyzerGroup) AnalyzeFile(ctx context.Context, eg *errgroup.Group, lim
 		}
 
 		if err = limit.Acquire(ctx, 1); err != nil {
+			// The goroutine below (which closes rc) is not started on this path,
+			// so close the opened file here to avoid leaking the handle.
+			_ = rc.Close()
 			return xerrors.Errorf("semaphore acquire: %w", err)
 		}
 
@@ -448,7 +508,7 @@ func (ag AnalyzerGroup) AnalyzeFile(ctx context.Context, eg *errgroup.Group, lim
 			defer limit.Release(1)
 			defer rc.Close()
 
-			ret, analyzeErr := a.Analyze(ctx, AnalysisInput{
+			ret, analyzeErr := ag.analyze(ctx, a, AnalysisInput{
 				Dir:      dir,
 				FilePath: filePath,
 				Info:     info,
@@ -456,13 +516,19 @@ func (ag AnalyzerGroup) AnalyzeFile(ctx context.Context, eg *errgroup.Group, lim
 				Options:  opts,
 			})
 			if analyzeErr != nil {
+				var userErr *types.UserError
 				switch {
 				case errors.Is(analyzeErr, fos.AnalyzeOSError):
 					// The OS could not be detected.
 				case errors.Is(analyzeErr, context.DeadlineExceeded):
 					return xerrors.Errorf("analyzer timed out: %w", analyzeErr)
+				case errors.As(analyzeErr, &userErr):
+					// User-facing errors (e.g. remote rate limit) should abort the scan
+					// rather than be silently swallowed, since continuing would yield
+					// incomplete results without the user noticing.
+					return analyzeErr
 				default:
-					ag.logger.Debug("Analysis error", log.Err(err))
+					ag.logger.Debug("Analysis error", log.Err(analyzeErr))
 					return nil
 				}
 			}
@@ -501,7 +567,7 @@ func (ag AnalyzerGroup) PostAnalyze(ctx context.Context, compositeFS *CompositeF
 		}
 
 		skippedFiles := result.SystemInstalledFiles
-		if ag.detectionPriority == types.PriorityComprehensive {
+		if ag.detectionPriority == ftypes.PriorityComprehensive {
 			// If the detection priority is comprehensive, system files installed by the OS package manager will not be skipped.
 			// It can lead to false positives and duplicates, but it may be necessary to detect all possible vulnerabilities.
 			skippedFiles = nil
@@ -523,7 +589,7 @@ func (ag AnalyzerGroup) PostAnalyze(ctx context.Context, compositeFS *CompositeF
 			return xerrors.Errorf("unable to filter filesystem: %w", err)
 		}
 
-		res, err := a.PostAnalyze(ctx, PostAnalysisInput{
+		res, err := ag.postAnalyze(ctx, a, PostAnalysisInput{
 			FS:           filteredFS,
 			FilePatterns: ag.filePatterns[a.Type()],
 			Options:      opts,
@@ -548,8 +614,8 @@ func (ag AnalyzerGroup) StaticPaths(disabled []Type) ([]string, bool) {
 
 	type analyzerType interface{ Type() Type }
 	allAnalyzers := append(
-		lo.Map(ag.analyzers, func(a analyzer, _ int) analyzerType { return a }),
-		lo.Map(ag.postAnalyzers, func(a PostAnalyzer, _ int) analyzerType { return a })...,
+		xslices.Map(ag.analyzers, func(a analyzer) analyzerType { return a }),
+		xslices.Map(ag.postAnalyzers, func(a PostAnalyzer) analyzerType { return a })...,
 	)
 
 	for _, a := range allAnalyzers {

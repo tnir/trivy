@@ -12,7 +12,6 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/containers/azcontainerregistry"
-	"github.com/samber/lo"
 	"golang.org/x/xerrors"
 
 	"github.com/aquasecurity/trivy/pkg/fanal/image/registry/intf"
@@ -21,7 +20,6 @@ import (
 
 type RegistryClient struct {
 	domain string
-	scope  string
 	cloud  cloud.Configuration
 }
 
@@ -31,22 +29,20 @@ type Registry struct {
 const (
 	azureURL      = ".azurecr.io"
 	chinaAzureURL = ".azurecr.cn"
-	scope         = "https://management.azure.com/.default"
-	chinaScope    = "https://management.chinacloudapi.cn/.default"
-	scheme        = "https"
+	// Use the ACR audience because a registry always accepts it, while ARM audience tokens can be disabled.
+	scope  = "https://containerregistry.azure.net/.default"
+	scheme = "https"
 )
 
 func (r *Registry) CheckOptions(domain string, _ types.RegistryOptions) (intf.RegistryClient, error) {
 	if strings.HasSuffix(domain, azureURL) {
 		return &RegistryClient{
 			domain: domain,
-			scope:  scope,
 			cloud:  cloud.AzurePublic,
 		}, nil
 	} else if strings.HasSuffix(domain, chinaAzureURL) {
 		return &RegistryClient{
 			domain: domain,
-			scope:  chinaScope,
 			cloud:  cloud.AzureChina,
 		}, nil
 	}
@@ -60,7 +56,7 @@ func (r *RegistryClient) GetCredential(ctx context.Context) (string, string, err
 	if err != nil {
 		return "", "", xerrors.Errorf("unable to generate acr credential error: %w", err)
 	}
-	aadToken, err := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{r.scope}})
+	aadToken, err := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{scope}})
 	if err != nil {
 		return "", "", xerrors.Errorf("unable to get an access token: %w", err)
 	}
@@ -86,8 +82,8 @@ func refreshToken(ctx context.Context, accessToken, domain string) (azcontainerr
 		azcontainerregistry.PostContentSchemaGrantTypeAccessToken,
 		domain,
 		&azcontainerregistry.AuthenticationClientExchangeAADAccessTokenForACRRefreshTokenOptions{
-			AccessToken: lo.ToPtr(accessToken),
-			Tenant:      lo.ToPtr(tenantID),
+			AccessToken: new(accessToken),
+			Tenant:      new(tenantID),
 		},
 	)
 	if err != nil {

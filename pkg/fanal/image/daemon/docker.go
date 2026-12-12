@@ -4,8 +4,9 @@ import (
 	"context"
 	"os"
 
-	"github.com/docker/docker/client"
+	"github.com/distribution/reference"
 	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/moby/moby/client"
 	"golang.org/x/xerrors"
 
 	xos "github.com/aquasecurity/trivy/pkg/x/os"
@@ -24,12 +25,11 @@ func DockerImage(ctx context.Context, ref name.Reference, host string) (Image, f
 
 	opts := []client.Opt{
 		client.FromEnv,
-		client.WithAPIVersionNegotiation(),
 	}
 	if resolvedHost != "" {
 		opts = append(opts, client.WithHost(resolvedHost))
 	}
-	c, err := client.NewClientWithOpts(opts...)
+	c, err := client.New(opts...)
 
 	if err != nil {
 		return nil, cleanup, xerrors.Errorf("failed to initialize a docker client: %w", err)
@@ -51,6 +51,7 @@ func DockerImage(ctx context.Context, ref name.Reference, host string) (Image, f
 		if err != nil {
 			return nil, cleanup, xerrors.Errorf("unable to inspect the image (%s): %w", imageID, err)
 		}
+		imageID = normalizeImageID(imageID)
 	}
 
 	history, err := c.ImageHistory(ctx, imageID)
@@ -71,7 +72,19 @@ func DockerImage(ctx context.Context, ref name.Reference, host string) (Image, f
 
 	return &image{
 		opener:  imageOpener(ctx, imageID, f, c.ImageSave),
-		inspect: inspect,
-		history: configHistory(history),
+		inspect: inspect.InspectResponse,
+		history: configHistory(history.Items),
 	}, cleanup, nil
+}
+
+// normalizeImageID turns a bare 64-hex image ID into "sha256:<hex>" the way the daemon does.
+// The containerd image store refuses to export a bare 64-hex ID
+// ("cannot specify 64-byte hexadecimal strings"), while inspect and history accept it.
+func normalizeImageID(s string) string {
+	if parsed, err := reference.ParseAnyReference(s); err == nil {
+		if _, named := parsed.(reference.Named); !named {
+			return parsed.String()
+		}
+	}
+	return s
 }

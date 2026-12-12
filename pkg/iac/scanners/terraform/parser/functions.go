@@ -10,12 +10,21 @@ import (
 	"github.com/zclconf/go-cty/cty/function/stdlib"
 
 	"github.com/aquasecurity/trivy/pkg/iac/scanners/terraform/parser/funcs"
+	"github.com/aquasecurity/trivy/pkg/mapfs"
 )
 
 // Functions returns the set of functions that should be used to when evaluating
 // expressions in the receiving scope.
 func Functions(target fs.FS, baseDir string) map[string]function.Function {
-	return map[string]function.Function{
+	// Use a sandboxed FS without underlyingRoot for file functions to prevent
+	// path traversal above the scan root via mapfs's underlying OS fallback.
+	if mfs, ok := target.(*mapfs.FS); ok {
+		target = mfs.Sandboxed()
+	} else {
+		target = mapfs.New()
+	}
+	var fns map[string]function.Function
+	fns = map[string]function.Function{
 		"abs":              stdlib.AbsoluteFunc,
 		"abspath":          funcs.AbsPathFunc,
 		"alltrue":          funcs.AllTrueFunc,
@@ -46,6 +55,7 @@ func Functions(target fs.FS, baseDir string) map[string]function.Function {
 		"endswith":         funcs.EndsWithFunc,
 		"chunklist":        stdlib.ChunklistFunc,
 		"file":             funcs.MakeFileFunc(target, baseDir, false),
+		"templatefile":     funcs.MakeTemplateFileFunc(target, baseDir, func() map[string]function.Function { return fns }),
 		"fileexists":       funcs.MakeFileExistsFunc(target, baseDir),
 		"fileset":          funcs.MakeFileSetFunc(target, baseDir),
 		"filebase64":       funcs.MakeFileFunc(target, baseDir, true),
@@ -133,5 +143,5 @@ func Functions(target fs.FS, baseDir string) map[string]function.Function {
 		"yamlencode":       ctyyaml.YAMLEncodeFunc,
 		"zipmap":           stdlib.ZipmapFunc,
 	}
-
+	return fns
 }

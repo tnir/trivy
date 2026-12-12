@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -11,8 +12,7 @@ import (
 	"testing"
 	"time"
 
-	dockercontainer "github.com/docker/docker/api/types/container"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/container"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -25,6 +25,7 @@ type csArgs struct {
 	Command             string
 	RemoteAddrOption    string
 	Format              types.Format
+	Scanners            []string
 	TemplatePath        string
 	IgnoreUnfixed       bool
 	Severity            []string
@@ -70,6 +71,14 @@ func TestClientServer(t *testing.T) {
 			override: func(_ *testing.T, want, _ *types.Report) {
 				want.Metadata.OS.Name = "3.10"
 				want.Results[0].Target = "testdata/fixtures/images/alpine-39.tar.gz (alpine 3.10)"
+				for i := range want.Results[0].Vulnerabilities {
+					qs := want.Results[0].Vulnerabilities[i].PkgIdentifier.PURL.Qualifiers
+					for j := range qs {
+						if qs[j].Key == "distro" {
+							qs[j].Value = "3.10"
+						}
+					}
+				}
 			},
 			golden: goldenAlpine39,
 		},
@@ -320,6 +329,24 @@ func TestClientServer(t *testing.T) {
 			},
 			golden: goldenTestRepo,
 		},
+		{
+			name: "cryptographic assets with CycloneDX format",
+			args: csArgs{
+				Format:   types.FormatCycloneDX,
+				Scanners: []string{"crypto"},
+				Input:    "testdata/fixtures/images/crypto-v3.tar.gz",
+			},
+			golden: goldenCryptoCDX,
+		},
+		{
+			name: "cryptographic assets with JSON format",
+			args: csArgs{
+				Format:   types.FormatJSON,
+				Scanners: []string{"crypto"},
+				Input:    "testdata/fixtures/images/crypto-v3.tar.gz",
+			},
+			golden: goldenCryptoJSON,
+		},
 	}
 
 	addr, cacheDir := setup(t, setupOptions{})
@@ -332,8 +359,8 @@ func TestClientServer(t *testing.T) {
 				osArgs = append(osArgs, "--secret-config", tt.args.secretConfig)
 			}
 
-			runTest(t, osArgs, tt.golden, types.FormatJSON, runOptions{
-				override: overrideFuncs(overrideUID, tt.override),
+			runTest(t, osArgs, tt.golden, cmp.Or(tt.args.Format, types.FormatJSON), runOptions{
+				override: overrideFuncs(overrideUID, overrideFingerprint, overrideServerInfo, tt.override),
 				fakeUUID: "3ff14136-e09f-4df9-80ea-%012d",
 			})
 		})
@@ -576,7 +603,7 @@ func TestClientServerWithCustomOptions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			osArgs := setupClient(t, tt.args, addr, cacheDir)
 			runTest(t, osArgs, tt.golden, types.FormatJSON, runOptions{
-				override: overrideUID,
+				override: overrideFuncs(overrideUID, overrideServerInfo),
 				wantErr:  tt.wantErr,
 				fakeUUID: "3ff14136-e09f-4df9-80ea-%012d",
 			})
@@ -613,7 +640,7 @@ func TestClientServerWithRedis(t *testing.T) {
 
 		// Run Trivy client
 		runTest(t, osArgs, golden, types.FormatJSON, runOptions{
-			override: overrideUID,
+			override: overrideFuncs(overrideUID, overrideServerInfo),
 			fakeUUID: "3ff14136-e09f-4df9-80ea-%012d",
 		})
 	})
@@ -702,6 +729,9 @@ func setupClient(t *testing.T, c csArgs, addr, cacheDir string) []string {
 		c.RemoteAddrOption,
 		"http://" + addr,
 		"--quiet",
+		// Scan offline for stable test runs: otherwise dependency resolution may reach
+		// remote registries (e.g. Maven Central), which can return a 429
+		"--offline-scan",
 	}
 
 	if c.Format != "" {
@@ -711,6 +741,10 @@ func setupClient(t *testing.T, c csArgs, addr, cacheDir string) []string {
 		}
 	} else {
 		osArgs = append(osArgs, "--format", "json")
+	}
+
+	if len(c.Scanners) != 0 {
+		osArgs = append(osArgs, "--scanners", strings.Join(c.Scanners, ","))
 	}
 
 	if !c.ListAllPackages {
@@ -768,7 +802,7 @@ func setupRedis(t *testing.T, ctx context.Context) (testcontainers.Container, st
 		Name:         "redis",
 		Image:        imageName,
 		ExposedPorts: []string{port},
-		HostConfigModifier: func(hostConfig *dockercontainer.HostConfig) {
+		HostConfigModifier: func(hostConfig *container.HostConfig) {
 			hostConfig.AutoRemove = true
 		},
 	}
@@ -782,7 +816,7 @@ func setupRedis(t *testing.T, ctx context.Context) (testcontainers.Container, st
 	ip, err := redis.Host(ctx)
 	require.NoError(t, err)
 
-	p, err := redis.MappedPort(ctx, nat.Port(port))
+	p, err := redis.MappedPort(ctx, port)
 	require.NoError(t, err)
 
 	addr := fmt.Sprintf("redis://%s:%s", ip, p.Port())

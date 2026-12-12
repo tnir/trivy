@@ -18,7 +18,7 @@ func AssertRuleFound(t *testing.T, ruleID string, results scan.Results, message 
 	found := ruleIDInResults(ruleID, results.GetFailed())
 	assert.True(t, found, append([]any{message}, args...)...)
 	for _, result := range results.GetFailed() {
-		if result.Rule().LongID() == ruleID {
+		if result.Rule().CanonicalID() == ruleID {
 			m := result.Metadata()
 			meta := &m
 			for meta != nil {
@@ -46,9 +46,18 @@ func AssertRuleNotFailed(t *testing.T, ruleID string, results scan.Results, mess
 	assert.True(t, passedExists, append([]any{message}, args...)...)
 }
 
+// AssertRuleIgnored checks that the rule was triggered and its result was ignored.
+func AssertRuleIgnored(t *testing.T, ruleID string, results scan.Results) {
+	t.Helper()
+	ignored := lo.Filter(results, func(res scan.Result, _ int) bool {
+		return res.Status() == scan.StatusIgnored
+	})
+	assert.True(t, ruleIDInResults(ruleID, ignored), "rule %q must be ignored", ruleID)
+}
+
 func ruleIDInResults(ruleID string, results scan.Results) bool {
 	for _, res := range results {
-		if res.Rule().LongID() == ruleID {
+		if res.Rule().CanonicalID() == ruleID {
 			return true
 		}
 	}

@@ -1,0 +1,32 @@
+## trivy vex repo list
+
+List VEX repositories
+
+```
+trivy vex repo list [flags]
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for list
+```
+
+### Options inherited from parent commands
+
+```
+      --cacert string                          Path to PEM-encoded CA certificate file
+      --cache-dir string                       cache directory (default "/path/to/cache")
+  -c, --config string                          config path (empty string disables loading) (default "trivy.yaml")
+  -d, --debug[=true|false]                     debug mode
+      --generate-default-config[=true|false]   write the default config to trivy-default.yaml
+      --insecure[=true|false]                  allow insecure server connections
+  -q, --quiet[=true|false]                     suppress progress bar and log output
+      --timeout duration                       timeout (default 5m0s)
+  -v, --version[=true|false]                   show version
+```
+
+### SEE ALSO
+
+* [trivy vex repo](trivy_vex_repo.md)	 - Manage VEX repositories
+

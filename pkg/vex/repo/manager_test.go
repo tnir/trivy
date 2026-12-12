@@ -59,6 +59,58 @@ func TestManager_Config(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "repository name with path traversal",
+			setup: func(t *testing.T, dir string) {
+				config := repo.Config{
+					Repositories: []repo.Repository{
+						{
+							Name:    filepath.Join("..", "..", "outside-target"),
+							URL:     "https://example.com/repo",
+							Enabled: true,
+						},
+					},
+				}
+				configPath := filepath.Join(dir, ".trivy", "vex", "repository.yaml")
+				testutil.MustWriteYAML(t, configPath, config)
+			},
+			wantErr: "invalid repository name",
+		},
+		{
+			name: "repository name with absolute path",
+			setup: func(t *testing.T, dir string) {
+				config := repo.Config{
+					Repositories: []repo.Repository{
+						{
+							// dir is t.TempDir(), i.e. an absolute path, so this yields an absolute repository name.
+							Name:    filepath.Join(dir, "outside-target"),
+							URL:     "https://example.com/repo",
+							Enabled: true,
+						},
+					},
+				}
+				configPath := filepath.Join(dir, ".trivy", "vex", "repository.yaml")
+				testutil.MustWriteYAML(t, configPath, config)
+			},
+			wantErr: "invalid repository name",
+		},
+		{
+			name: "empty repository name",
+			setup: func(t *testing.T, dir string) {
+				config := repo.Config{
+					Repositories: []repo.Repository{
+						{
+							Name:    "",
+							URL:     "https://example.com/repo",
+							Enabled: true,
+						},
+					},
+				}
+				configPath := filepath.Join(dir, ".trivy", "vex", "repository.yaml")
+				testutil.MustWriteYAML(t, configPath, config)
+			},
+			wantErr: "invalid repository name",
+		},
 	}
 
 	for _, tt := range tests {
@@ -154,9 +206,10 @@ func TestManager_DownloadRepositories(t *testing.T) {
 			config: repo.Config{
 				Repositories: []repo.Repository{
 					{
-						Name:    "test-repo",
-						URL:     ts.URL,
-						Enabled: true,
+						Name:     "test-repo",
+						URL:      ts.URL,
+						Enabled:  true,
+						Insecure: true,
 					},
 				},
 			},
@@ -187,9 +240,10 @@ func TestManager_DownloadRepositories(t *testing.T) {
 						Enabled: true,
 					},
 					{
-						Name:    "test-repo",
-						URL:     ts.URL,
-						Enabled: true,
+						Name:     "test-repo",
+						URL:      ts.URL,
+						Enabled:  true,
+						Insecure: true,
 					},
 				},
 			},
@@ -209,6 +263,22 @@ func TestManager_DownloadRepositories(t *testing.T) {
 				},
 			},
 			location:     ts.URL + "/error",
+			wantErr:      "failed to download the repository",
+			wantDownload: false,
+		},
+		{
+			name: "download error insecure flag false",
+			config: repo.Config{
+				Repositories: []repo.Repository{
+					{
+						Name:     "test-repo",
+						URL:      ts.URL,
+						Enabled:  true,
+						Insecure: false,
+					},
+				},
+			},
+			location:     ts.URL + "/archive.zip",
 			wantErr:      "failed to download the repository",
 			wantDownload: false,
 		},
@@ -262,9 +332,10 @@ func TestManager_List(t *testing.T) {
 						Enabled: true,
 					},
 					{
-						Name:    "custom",
-						URL:     "https://example.com/custom-vex-repo",
-						Enabled: false,
+						Name:     "custom",
+						URL:      "https://example.com/custom-vex-repo",
+						Enabled:  false,
+						Insecure: true,
 					},
 				},
 			},
@@ -277,6 +348,7 @@ func TestManager_List(t *testing.T) {
 - Name: custom
   URL: https://example.com/custom-vex-repo
   Status: Disabled
+  TLS Verify: No
 
 `,
 		},

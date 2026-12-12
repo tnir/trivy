@@ -25,10 +25,10 @@ import (
 	"github.com/aquasecurity/trivy/pkg/set"
 )
 
-// CompileErrorLimit defines the default compile error limit.
-// We set this value explicitly instead of relying on OPA's ast.CompileErrorLimitDefault
-// to avoid dependency on potential upstream changes.
-const CompileErrorLimit = 10
+// DefaultAllowedRegoErrors defines the default number of Rego compile errors
+// that the scanner will tolerate. This value is set explicitly instead of
+// relying on OPA's ast.CompileErrorLimitDefault to avoid depending on upstream changes.
+const DefaultAllowedRegoErrors = 10
 
 var (
 	checkTypesWithSubtype = set.New(types.SourceCloud, types.SourceDefsec, types.SourceKubernetes)
@@ -48,13 +48,16 @@ func makeSupportedProviders() set.Set[string] {
 var _ options.ConfigurableScanner = (*Scanner)(nil)
 
 type Scanner struct {
-	ruleNamespaces           set.Set[string]
-	policies                 map[string]*ast.Module
-	moduleMetadata           map[string]*StaticMetadata
-	store                    storage.Store
-	runtimeValues            *ast.Term
-	compiler                 *ast.Compiler
-	regoErrorLimit           int
+	ruleNamespaces set.Set[string]
+	policies       map[string]*ast.Module
+	moduleMetadata map[string]*StaticMetadata
+	store          storage.Store
+	runtimeValues  *ast.Term
+	compiler       *ast.Compiler
+
+	// maxAllowedErrors defines how many Rego compile errors
+	// the scanner can tolerate. If more errors occur, an error is returned.
+	maxAllowedErrors         int
 	logger                   *log.Logger
 	traceWriter              io.Writer
 	tracePerResult           bool
@@ -99,12 +102,12 @@ func NewScanner(opts ...options.ScannerOption) *Scanner {
 	LoadAndRegister()
 
 	s := &Scanner{
-		regoErrorLimit: CompileErrorLimit,
-		ruleNamespaces: builtinNamespaces.Clone(),
-		runtimeValues:  addRuntimeValues(),
-		logger:         log.WithPrefix("rego"),
-		customSchemas:  make(map[string][]byte),
-		moduleMetadata: make(map[string]*StaticMetadata),
+		maxAllowedErrors: DefaultAllowedRegoErrors,
+		ruleNamespaces:   builtinNamespaces.Clone(),
+		runtimeValues:    addRuntimeValues(),
+		logger:           log.WithPrefix("rego"),
+		customSchemas:    make(map[string][]byte),
+		moduleMetadata:   make(map[string]*StaticMetadata),
 	}
 
 	for _, opt := range opts {
@@ -204,7 +207,7 @@ func (s *Scanner) ScanInput(ctx context.Context, sourceType types.Source, inputs
 		}
 
 		namespace := getModuleNamespace(module)
-		topLevel := strings.Split(namespace, ".")[0]
+		topLevel, _, _ := strings.Cut(namespace, ".")
 		if !s.ruleNamespaces.Contains(topLevel) {
 			continue
 		}
@@ -220,7 +223,8 @@ func (s *Scanner) ScanInput(ctx context.Context, sourceType types.Source, inputs
 		}
 
 		// skip if check isn't relevant to what is being scanned
-		if !isPolicyApplicable(sourceType, staticMeta, inputs...) {
+		checkInputs := applicableInputs(sourceType, staticMeta, inputs)
+		if len(checkInputs) == 0 {
 			continue
 		}
 
@@ -234,7 +238,7 @@ func (s *Scanner) ScanInput(ctx context.Context, sourceType types.Source, inputs
 			}
 			usedRules.Append(ruleName)
 			if isEnforcedRule(ruleName) {
-				ruleResults, err := s.applyRule(ctx, namespace, ruleName, inputs)
+				ruleResults, err := s.applyRule(ctx, namespace, ruleName, checkInputs)
 				if err != nil {
 					s.logger.Error(
 						"Error occurred while applying rule from check",
@@ -301,39 +305,48 @@ var sourcesWithExplicitSelectors = []types.Source{
 	types.SourceTerraformRaw,
 }
 
-func isPolicyApplicable(sourceType types.Source, staticMetadata *StaticMetadata, inputs ...Input) bool {
+// applicableInputs returns the inputs the check should be applied to.
+// The result is empty if the check isn't relevant to what is being scanned.
+func applicableInputs(sourceType types.Source, staticMetadata *StaticMetadata, inputs []Input) []Input {
 	if len(staticMetadata.InputOptions.Selectors) == 0 &&
 		slices.Contains(sourcesWithExplicitSelectors, sourceType) {
-		return false
+		return nil
 	}
 
 	if len(staticMetadata.InputOptions.Selectors) == 0 { // check always applies if no selectors
-		return true
+		return inputs
 	}
 
 	for _, selector := range staticMetadata.InputOptions.Selectors {
 		if selector.Type != string(sourceType) {
-			return false
+			return nil
 		}
 	}
 
 	if !isPolicyWithSubtype(sourceType) {
-		return true
+		return inputs
 	}
 
-	for _, input := range inputs {
-		if ii, ok := input.Contents.(map[string]any); ok {
-			for provider := range ii {
-				if !supportedProviders.Contains(provider) {
-					continue
-				}
+	return lo.Filter(inputs, func(input Input, _ int) bool {
+		return inputMatchesSubtype(input, staticMetadata.InputOptions.Selectors)
+	})
+}
 
-				// check metadata for subtype
-				for _, s := range staticMetadata.InputOptions.Selectors {
-					if checkSubtype(ii, provider, s.Subtypes) {
-						return true
-					}
-				}
+func inputMatchesSubtype(input Input, selectors []Selector) bool {
+	ii, ok := input.Contents.(map[string]any)
+	if !ok {
+		return false
+	}
+
+	for provider := range ii {
+		if !supportedProviders.Contains(provider) {
+			continue
+		}
+
+		// check metadata for subtype
+		for _, s := range selectors {
+			if checkSubtype(ii, provider, s.Subtypes) {
+				return true
 			}
 		}
 	}

@@ -71,7 +71,7 @@ func TestAdapt(t *testing.T) {
 				}},
 				LinuxVirtualMachines: []compute.LinuxVirtualMachine{{
 					VirtualMachine: compute.VirtualMachine{
-						CustomData: types.StringTest("Zm9v"),
+						CustomData: types.StringTest("foo"),
 					},
 					OSProfileLinuxConfig: compute.OSProfileLinuxConfig{
 						DisablePasswordAuthentication: types.BoolTest(true),
@@ -79,7 +79,7 @@ func TestAdapt(t *testing.T) {
 				}},
 				WindowsVirtualMachines: []compute.WindowsVirtualMachine{{
 					VirtualMachine: compute.VirtualMachine{
-						CustomData: types.StringTest("Zm9v"),
+						CustomData: types.StringTest("foo"),
 					},
 				}},
 			},
@@ -92,7 +92,7 @@ func TestAdapt(t *testing.T) {
       "type": "Microsoft.Compute/virtualMachines",
       "properties": {
         "osProfile": {
-          "customData": "test",
+          "customData": "dGVzdA==",
           "linuxConfiguration": {
             "disablePasswordAuthentication": false
           },
@@ -116,22 +116,6 @@ func TestAdapt(t *testing.T) {
 				LinuxVirtualMachines: []compute.LinuxVirtualMachine{{
 					VirtualMachine: compute.VirtualMachine{
 						CustomData: types.StringTest("test"),
-						NetworkInterfaces: []compute.NetworkInterface{
-							{
-								Metadata:        types.NewTestMetadata(),
-								SubnetID:        types.StringTest(""),
-								SecurityGroups:  nil,
-								HasPublicIP:     types.BoolTest(false),
-								PublicIPAddress: types.StringTest(""),
-							},
-							{
-								Metadata:        types.NewTestMetadata(),
-								SubnetID:        types.StringTest(""),
-								SecurityGroups:  nil,
-								HasPublicIP:     types.BoolTest(false),
-								PublicIPAddress: types.StringTest(""),
-							},
-						},
 					},
 					OSProfileLinuxConfig: compute.OSProfileLinuxConfig{
 						DisablePasswordAuthentication: types.BoolTest(false),
@@ -140,22 +124,32 @@ func TestAdapt(t *testing.T) {
 				WindowsVirtualMachines: []compute.WindowsVirtualMachine{{
 					VirtualMachine: compute.VirtualMachine{
 						CustomData: types.StringTest("test"),
-						NetworkInterfaces: []compute.NetworkInterface{
-							{
-								Metadata:        types.NewTestMetadata(),
-								SubnetID:        types.StringTest(""),
-								SecurityGroups:  nil,
-								HasPublicIP:     types.BoolTest(false),
-								PublicIPAddress: types.StringTest(""),
-							},
-							{
-								Metadata:        types.NewTestMetadata(),
-								SubnetID:        types.StringTest(""),
-								SecurityGroups:  nil,
-								HasPublicIP:     types.BoolTest(false),
-								PublicIPAddress: types.StringTest(""),
-							},
-						},
+					},
+				}},
+			},
+		},
+		{
+			name: "custom data that is not base64 is kept as written",
+			source: `{
+  "resources": [
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "properties": {
+        "osProfile": {
+          "customData": "export DATABASE_PASSWORD=\"SomeSortOfPassword\"",
+          "linuxConfiguration": {}
+        }
+      }
+    }
+  ]
+}`,
+			expected: compute.Compute{
+				LinuxVirtualMachines: []compute.LinuxVirtualMachine{{
+					VirtualMachine: compute.VirtualMachine{
+						CustomData: types.StringTest(`export DATABASE_PASSWORD="SomeSortOfPassword"`),
+					},
+					OSProfileLinuxConfig: compute.OSProfileLinuxConfig{
+						DisablePasswordAuthentication: types.BoolTest(false),
 					},
 				}},
 			},

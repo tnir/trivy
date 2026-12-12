@@ -146,6 +146,15 @@ func TestFilter(t *testing.T) {
 			Severity: dbTypes.SeverityLow.String(),
 			Status:   types.MisconfStatusFailure,
 		}
+		misconf4 = types.DetectedMisconfiguration{
+			Type:     "Kubernetes Security Check",
+			ID:       "ID400",
+			Aliases:  []string{"AVD-ID400"},
+			Title:    "Bad Job",
+			Message:  "something bad",
+			Severity: dbTypes.SeverityLow.String(),
+			Status:   types.MisconfStatusFailure,
+		}
 		secret1 = types.DetectedSecret{
 			RuleID:    "generic-wanted-rule",
 			Severity:  dbTypes.SeverityHigh.String(),
@@ -153,6 +162,71 @@ func TestFilter(t *testing.T) {
 			StartLine: 1,
 			EndLine:   2,
 			Match:     "*****",
+		}
+		cryptoKey = ftypes.CryptoAsset{
+			AssetID: "8c2f0e5a91d34b76",
+			CryptoAssetInfo: ftypes.CryptoAssetInfo{
+				Kind:    ftypes.CryptoKindKey,
+				KeyType: ftypes.CryptoKeyTypePublic,
+				Identity: ftypes.CryptoIdentity{
+					Method: ftypes.CryptoMethodSPKISHA256,
+					Value:  "4f1c",
+				},
+				Name: "RSA-1024 public key",
+				Key:  &ftypes.CryptoKey{Size: 1024},
+			},
+			FilePath: "app/legacy.pem",
+		}
+		cryptoCertificate = ftypes.CryptoAsset{
+			AssetID: "1e7b3d9c04a65f28",
+			CryptoAssetInfo: ftypes.CryptoAssetInfo{
+				Kind: ftypes.CryptoKindCertificate,
+				Identity: ftypes.CryptoIdentity{
+					Method: ftypes.CryptoMethodSHA256,
+					Value:  "5e0b",
+				},
+				Name:        "CN=legacy.example.com",
+				Certificate: &ftypes.CryptoCertificate{Subject: "CN=legacy.example.com"},
+			},
+			FilePath: "app/legacy.pem",
+		}
+		smallRSAKey = types.CryptoFinding{
+			RuleID:   "CRYPTO-0002",
+			Title:    "Small RSA key",
+			Severity: dbTypes.SeverityHigh.String(),
+			AssetID:  cryptoKey.AssetID,
+			Evidence: types.CryptoEvidence{KeySize: 1024},
+		}
+		expiredCertificate = types.CryptoFinding{
+			RuleID:   "CRYPTO-0004",
+			Title:    "Expired certificate",
+			Severity: dbTypes.SeverityMedium.String(),
+			AssetID:  cryptoCertificate.AssetID,
+		}
+		cryptoRootCertificate = ftypes.CryptoAsset{
+			AssetID: "7a3d51c8e02b94f6",
+			CryptoAssetInfo: ftypes.CryptoAssetInfo{
+				Kind: ftypes.CryptoKindCertificate,
+				Identity: ftypes.CryptoIdentity{
+					Method: ftypes.CryptoMethodSHA256,
+					Value:  "7a3d",
+				},
+				Name:        "CN=Old Root CA",
+				Certificate: &ftypes.CryptoCertificate{Subject: "CN=Old Root CA"},
+			},
+			FilePath: "etc/ssl/certs/old-root.pem",
+		}
+		unknownAssetFinding = types.CryptoFinding{
+			RuleID:   "CRYPTO-0002",
+			Title:    "Small RSA key",
+			Severity: dbTypes.SeverityHigh.String(),
+			AssetID:  "deadbeef",
+		}
+		expiredRootCertificate = types.CryptoFinding{
+			RuleID:   "CRYPTO-0004",
+			Title:    "Expired certificate",
+			Severity: dbTypes.SeverityMedium.String(),
+			AssetID:  cryptoRootCertificate.AssetID,
 		}
 		secret2 = types.DetectedSecret{
 			RuleID:    "generic-unwanted-rule",
@@ -268,6 +342,133 @@ func TestFilter(t *testing.T) {
 			},
 		},
 		{
+			name: "crypto findings by severity",
+			args: args{
+				report: types.Report{
+					Results: []types.Result{
+						{
+							Class:        types.ClassCrypto,
+							CryptoAssets: []ftypes.CryptoAsset{cryptoKey, cryptoCertificate},
+							CryptoFindings: []types.CryptoFinding{
+								smallRSAKey,
+								expiredCertificate, // filtered
+							},
+						},
+					},
+				},
+				severities: []dbTypes.Severity{
+					dbTypes.SeverityHigh,
+				},
+			},
+			want: types.Report{
+				Results: []types.Result{
+					{
+						Class:        types.ClassCrypto,
+						CryptoAssets: []ftypes.CryptoAsset{cryptoKey, cryptoCertificate},
+						CryptoFindings: []types.CryptoFinding{
+							smallRSAKey,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "crypto findings all filtered",
+			args: args{
+				report: types.Report{
+					Results: []types.Result{
+						{
+							Class:        types.ClassCrypto,
+							CryptoAssets: []ftypes.CryptoAsset{cryptoCertificate},
+							CryptoFindings: []types.CryptoFinding{
+								expiredCertificate, // filtered
+							},
+						},
+					},
+				},
+				severities: []dbTypes.Severity{
+					dbTypes.SeverityCritical,
+				},
+			},
+			want: types.Report{
+				Results: []types.Result{
+					{
+						Class:        types.ClassCrypto,
+						CryptoAssets: []ftypes.CryptoAsset{cryptoCertificate},
+					},
+				},
+			},
+		},
+		{
+			name: "crypto findings by ignore file",
+			args: args{
+				report: types.Report{
+					Results: []types.Result{
+						{
+							Class:        types.ClassCrypto,
+							CryptoAssets: []ftypes.CryptoAsset{cryptoKey, cryptoCertificate},
+							CryptoFindings: []types.CryptoFinding{
+								smallRSAKey,
+								expiredCertificate, // ignored
+							},
+						},
+					},
+				},
+				severities: []dbTypes.Severity{
+					dbTypes.SeverityMedium,
+					dbTypes.SeverityHigh,
+				},
+				ignoreFile: "testdata/.trivyignore",
+			},
+			want: types.Report{
+				Results: []types.Result{
+					{
+						Class:        types.ClassCrypto,
+						CryptoAssets: []ftypes.CryptoAsset{cryptoKey, cryptoCertificate},
+						CryptoFindings: []types.CryptoFinding{
+							smallRSAKey,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "crypto findings by ignore yaml",
+			args: args{
+				report: types.Report{
+					Results: []types.Result{
+						{
+							Class:        types.ClassCrypto,
+							CryptoAssets: []ftypes.CryptoAsset{cryptoKey, cryptoCertificate, cryptoRootCertificate},
+							CryptoFindings: []types.CryptoFinding{
+								smallRSAKey,            // ignored
+								expiredCertificate,     // path does not match
+								expiredRootCertificate, // ignored
+								unknownAssetFinding,    // no asset, so no path to match
+							},
+						},
+					},
+				},
+				severities: []dbTypes.Severity{
+					dbTypes.SeverityMedium,
+					dbTypes.SeverityHigh,
+				},
+				ignoreFile: "testdata/.trivyignore.yaml",
+			},
+			want: types.Report{
+				Results: []types.Result{
+					{
+						Class:        types.ClassCrypto,
+						CryptoAssets: []ftypes.CryptoAsset{cryptoKey, cryptoCertificate, cryptoRootCertificate},
+						CryptoFindings: []types.CryptoFinding{
+							expiredCertificate,
+							unknownAssetFinding,
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "filter by VEX",
 			args: args{
 				report: types.Report{
@@ -371,7 +572,8 @@ func TestFilter(t *testing.T) {
 							Misconfigurations: []types.DetectedMisconfiguration{
 								misconf1,
 								misconf2,
-								misconf3,
+								misconf3, // ignored
+								misconf4, // ignored
 							},
 						},
 						{
@@ -443,6 +645,12 @@ func TestFilter(t *testing.T) {
 								Source:  "testdata/.trivyignore",
 								Finding: misconf3,
 							},
+							{
+								Type:    types.FindingTypeMisconfiguration,
+								Status:  types.FindingStatusIgnored,
+								Source:  "testdata/.trivyignore",
+								Finding: misconf4,
+							},
 						},
 					},
 					{
@@ -499,6 +707,7 @@ func TestFilter(t *testing.T) {
 								misconf1, // ignored
 								misconf2, // ignored
 								misconf3,
+								misconf4, // ignored
 							},
 						},
 						{
@@ -583,6 +792,12 @@ func TestFilter(t *testing.T) {
 								Status:  types.FindingStatusIgnored,
 								Source:  "testdata/.trivyignore.yaml",
 								Finding: misconf2,
+							},
+							{
+								Type:    types.FindingTypeMisconfiguration,
+								Status:  types.FindingStatusIgnored,
+								Source:  "testdata/.trivyignore.yaml",
+								Finding: misconf4,
 							},
 						},
 					},
@@ -1112,6 +1327,102 @@ func TestFilter(t *testing.T) {
 								Source:    "testdata/ignore-by-type.rego",
 								Statement: "Filtered by Rego",
 								Finding:   license1,
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "happy path with duplicates and different package IDs",
+			args: args{
+				report: types.Report{
+					Results: types.Results{
+						{
+							Vulnerabilities: []types.DetectedVulnerability{
+								{
+									VulnerabilityID:  "CVE-2019-0001",
+									PkgID:            "foo:1.2.3::abcdef1234567001",
+									PkgName:          "foo",
+									InstalledVersion: "1.2.3",
+									FixedVersion:     "1.2.4",
+									Vulnerability: dbTypes.Vulnerability{
+										Severity: dbTypes.SeverityCritical.String(),
+									},
+								},
+								{
+									VulnerabilityID:  "CVE-2019-0001",
+									PkgID:            "foo:1.2.3::abcdef1234567002",
+									PkgName:          "foo",
+									InstalledVersion: "1.2.3",
+									FixedVersion:     "1.2.4",
+									Vulnerability: dbTypes.Vulnerability{
+										Severity: dbTypes.SeverityCritical.String(),
+									},
+								},
+								{
+									VulnerabilityID:  "CVE-2019-0002",
+									PkgID:            "bar@1.2.3",
+									PkgName:          "bar",
+									InstalledVersion: "1.2.3",
+									FixedVersion:     "1.2.4",
+									Vulnerability: dbTypes.Vulnerability{
+										Severity: dbTypes.SeverityCritical.String(),
+									},
+								},
+								{
+									VulnerabilityID:  "CVE-2019-0002",
+									PkgID:            "bar@1.2.3",
+									PkgName:          "bar",
+									InstalledVersion: "1.2.3",
+									FixedVersion:     "1.2.4",
+									Vulnerability: dbTypes.Vulnerability{
+										Severity: dbTypes.SeverityCritical.String(),
+									},
+								},
+							},
+						},
+					},
+				},
+				severities: []dbTypes.Severity{
+					dbTypes.SeverityCritical,
+					dbTypes.SeverityHigh,
+					dbTypes.SeverityUnknown,
+				},
+			},
+			want: types.Report{
+				Results: types.Results{
+					{
+						Vulnerabilities: []types.DetectedVulnerability{
+							{
+								VulnerabilityID:  "CVE-2019-0002",
+								PkgID:            "bar@1.2.3",
+								PkgName:          "bar",
+								InstalledVersion: "1.2.3",
+								FixedVersion:     "1.2.4",
+								Vulnerability: dbTypes.Vulnerability{
+									Severity: dbTypes.SeverityCritical.String(),
+								},
+							},
+							{
+								VulnerabilityID:  "CVE-2019-0001",
+								PkgID:            "foo:1.2.3::abcdef1234567001",
+								PkgName:          "foo",
+								InstalledVersion: "1.2.3",
+								FixedVersion:     "1.2.4",
+								Vulnerability: dbTypes.Vulnerability{
+									Severity: dbTypes.SeverityCritical.String(),
+								},
+							},
+							{
+								VulnerabilityID:  "CVE-2019-0001",
+								PkgID:            "foo:1.2.3::abcdef1234567002",
+								PkgName:          "foo",
+								InstalledVersion: "1.2.3",
+								FixedVersion:     "1.2.4",
+								Vulnerability: dbTypes.Vulnerability{
+									Severity: dbTypes.SeverityCritical.String(),
+								},
 							},
 						},
 					},

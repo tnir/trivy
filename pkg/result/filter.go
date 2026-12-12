@@ -16,6 +16,7 @@ import (
 	dbTypes "github.com/aquasecurity/trivy-db/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/vex"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 )
 
 const (
@@ -61,14 +62,13 @@ func Filter(ctx context.Context, report types.Report, opts FilterOptions) error 
 // FilterResult filters out the result
 func FilterResult(ctx context.Context, result *types.Result, ignoreConf IgnoreConfig, opt FilterOptions) error {
 	// Convert dbTypes.Severity to string
-	severities := lo.Map(opt.Severities, func(s dbTypes.Severity, _ int) string {
-		return s.String()
-	})
+	severities := xslices.Map(opt.Severities, dbTypes.Severity.String)
 
 	filterVulnerabilities(result, severities, opt.IgnoreStatuses, ignoreConf)
 	filterMisconfigurations(result, severities, opt.IncludeNonFailures, ignoreConf)
 	filterSecrets(result, severities, ignoreConf)
 	filterLicenses(result, severities, opt.IgnoreLicenses, ignoreConf)
+	filterCryptoFindings(result, severities, ignoreConf)
 
 	if opt.PolicyFile != "" {
 		policyFile := filepath.ToSlash(filepath.Clean(opt.PolicyFile))
@@ -105,7 +105,7 @@ func filterVulnerabilities(result *types.Result, severities []string, ignoreStat
 		}
 
 		// Check if there is a duplicate vulnerability
-		key := fmt.Sprintf("%s/%s/%s/%s", vuln.VulnerabilityID, vuln.PkgName, vuln.InstalledVersion, vuln.PkgPath)
+		key := fmt.Sprintf("%s/%s/%s/%s/%s", vuln.VulnerabilityID, vuln.PkgID, vuln.PkgName, vuln.InstalledVersion, vuln.PkgPath)
 		if old, ok := uniqVulns[key]; ok && !shouldOverwrite(old, vuln) {
 			continue
 		}
@@ -131,7 +131,11 @@ func filterMisconfigurations(result *types.Result, severities []string, includeN
 		}
 
 		// Filter by ignore file
-		if f := ignoreConfig.MatchMisconfiguration(misconf.ID, misconf.AVDID, result.Target); f != nil {
+		ids := append([]string{
+			misconf.ID,
+			misconf.AVDID,
+		}, misconf.Aliases...)
+		if f := ignoreConfig.MatchMisconfiguration(ids, result.Target); f != nil {
 			result.ModifiedFindings = append(result.ModifiedFindings,
 				types.NewModifiedFinding(misconf, types.FindingStatusIgnored, f.Statement, ignoreConfig.FilePath))
 			continue
@@ -168,6 +172,23 @@ func filterSecrets(result *types.Result, severities []string, ignoreConfig Ignor
 		filtered = append(filtered, secret)
 	}
 	result.Secrets = filtered
+}
+
+// filterCryptoFindings does not add ignored findings to the modified findings,
+// because `--show-suppressed` is not supported for crypto findings yet.
+func filterCryptoFindings(result *types.Result, severities []string, ignoreConfig IgnoreConfig) {
+	var filePaths map[string]string
+	if len(result.CryptoFindings) > 0 && len(ignoreConfig.Crypto) > 0 {
+		filePaths = make(map[string]string, len(result.CryptoAssets))
+		for _, asset := range result.CryptoAssets {
+			filePaths[asset.AssetID] = asset.FilePath
+		}
+	}
+
+	result.CryptoFindings = xslices.ZeroToNil(lo.Filter(result.CryptoFindings, func(finding types.CryptoFinding, _ int) bool {
+		return slices.Contains(severities, finding.Severity) &&
+			ignoreConfig.MatchCrypto(finding.RuleID, filePaths[finding.AssetID]) == nil
+	}))
 }
 
 func filterLicenses(result *types.Result, severities, ignoreLicenseNames []string, ignoreConfig IgnoreConfig) {
@@ -301,7 +322,7 @@ func filterFindingsByRego[T types.Finding](
 
 func evaluate[T types.Finding](ctx context.Context, query rego.PreparedEvalQuery, finding T) (bool, error) {
 	type regoInput struct {
-		Data T      `json:",inline"`
+		Data T      `json:",embed"`
 		Type string `json:"Type"`
 	}
 

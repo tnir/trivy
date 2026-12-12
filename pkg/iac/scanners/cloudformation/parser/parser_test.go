@@ -225,6 +225,65 @@ Resources:
 	assert.Equal(t, "/aws/lambda/${ServiceName}", refProp.AsString())
 }
 
+func Test_parse_yaml_condition_short_form(t *testing.T) {
+	tests := []struct {
+		name      string
+		condition string
+		want      string
+	}{
+		{
+			name:      "and",
+			condition: `!And [!Condition IsEnvSet, !Equals [!Ref Env, prod]]`,
+			want:      "enabled",
+		},
+		{
+			name:      "and with false operand",
+			condition: `!And [!Condition IsEnvSet, !Equals [!Ref Env, dev]]`,
+			want:      "disabled",
+		},
+		{
+			name:      "or",
+			condition: `!Or [!Condition IsEnvSet, !Equals [!Ref Env, dev]]`,
+			want:      "enabled",
+		},
+		{
+			name:      "not",
+			condition: `!Not [!Condition IsEnvSet]`,
+			want:      "disabled",
+		},
+		{
+			name:      "top-level",
+			condition: `!Condition IsEnvSet`,
+			want:      "enabled",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := `---
+AWSTemplateFormatVersion: "2010-09-09"
+Parameters:
+  Env:
+    Type: String
+    Default: prod
+Conditions:
+  IsEnvSet: !Not [!Equals [!Ref Env, ""]]
+  Target: ` + tt.condition + `
+Resources:
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: !If [Target, enabled, disabled]
+`
+			ctx := createTestFileContext(t, source)
+
+			res := ctx.GetResourceByLogicalID("Topic")
+			require.NotNil(t, res)
+			assert.Equal(t, tt.want, res.GetStringProperty("DisplayName").Value())
+		})
+	}
+}
+
 func TestParse_WithParameters(t *testing.T) {
 	fs := testutil.CreateFS(map[string]string{
 		"main.yaml": `AWSTemplateFormatVersion: 2010-09-09
@@ -481,4 +540,298 @@ Resources:
 	res := file.GetResourceByLogicalID("TestBucket")
 
 	assert.True(t, res.GetProperty("PublicAccessBlockConfiguration.BlockPublicAcls").IsNil())
+}
+
+func Test_ExpandForEachYAML(t *testing.T) {
+	source := `AWSTemplateFormatVersion: 2010-09-09
+Transform: AWS::LanguageExtensions
+Parameters:
+  TopicNamesParam:
+    Type: CommaDelimitedList
+    Default: Success,Failure
+Mappings:
+  Success:
+    Properties:
+      DisplayName: success
+      FifoTopic: "true"
+  Failure:
+    Properties:
+      DisplayName: failure
+      FifoTopic: "false"
+Resources:
+  'Fn::ForEach::Topics':
+    - TopicName
+    - !Split [",", !Ref TopicNamesParam]
+    - 'SnsTopic${TopicName}':
+        Type: 'AWS::SNS::Topic'
+        Properties:
+          TopicName: !Sub '${TopicName}.fifo'
+          'Fn::ForEach::Properties':
+          - PropertyName
+          - [DisplayName, FifoTopic]
+          - '${PropertyName}':
+             'Fn::FindInMap':
+               - Ref: 'TopicName'
+               - Properties
+               - Ref: 'PropertyName'
+      'Fn::ForEach::Subscriptions':
+      - SubName
+      - ['Alpha', 'Beta']
+      - 'SnsSubscription${TopicName}${SubName}':
+          Type: 'AWS::SNS::Subscription'
+          Properties:
+            TopicArn: !Ref 'SnsTopic${TopicName}'
+            Protocol: email
+            Endpoint: !Sub '${SubName}@example.com'
+`
+
+	files, err := parseFile(t, source, "cf.yaml")
+	require.NoError(t, err)
+	file := files[0]
+
+	assert.Len(t, file.Resources, 6)
+
+	tests := []struct {
+		LogicalID string
+		Props     map[string]any
+	}{
+		// SnsTopic
+		{
+			"SnsTopicSuccess",
+			map[string]any{
+				"TopicName":   "Success.fifo",
+				"DisplayName": "success",
+				"FifoTopic":   "true",
+			},
+		},
+		{
+			"SnsTopicFailure",
+			map[string]any{
+				"TopicName":   "Failure.fifo",
+				"DisplayName": "failure",
+				"FifoTopic":   "false",
+			},
+		},
+		// SnsSubscription
+		{
+			"SnsSubscriptionSuccessAlpha",
+			map[string]any{
+				"TopicArn": "SnsTopicSuccess",
+				"Protocol": "email",
+				"Endpoint": "Alpha@example.com",
+			},
+		},
+		{
+			"SnsSubscriptionSuccessBeta",
+			map[string]any{
+				"TopicArn": "SnsTopicSuccess",
+				"Protocol": "email",
+				"Endpoint": "Beta@example.com",
+			},
+		},
+		{
+			"SnsSubscriptionFailureAlpha",
+			map[string]any{
+				"TopicArn": "SnsTopicFailure",
+				"Protocol": "email",
+				"Endpoint": "Alpha@example.com",
+			},
+		},
+		{
+			"SnsSubscriptionFailureBeta",
+			map[string]any{
+				"TopicArn": "SnsTopicFailure",
+				"Protocol": "email",
+				"Endpoint": "Beta@example.com",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.LogicalID, func(t *testing.T) {
+			res, ok := file.Resources[tt.LogicalID]
+			require.True(t, ok)
+			for propName, expected := range tt.Props {
+				prop := res.GetProperty(propName)
+				assert.Equal(t, expected, prop.RawValue())
+			}
+		})
+	}
+}
+
+func Test_ExpandForEachJSON(t *testing.T) {
+	source := `{
+		"AWSTemplateFormatVersion": "2010-09-09",
+		"Transform": "AWS::LanguageExtensions",
+		"Resources": {
+			"Fn::ForEach::Buckets": [
+				"Suffix",
+				["A", "B"],
+				{
+					"S3Bucket${Suffix}": {
+						"Type": "AWS::S3::Bucket",
+						"Properties": {
+							"BucketName": { "Fn::Sub": "bucket-${Suffix}" }
+						}
+					}
+				}
+			]
+		}
+	}`
+
+	files, err := parseFile(t, source, "cf.json")
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+
+	file := files[0]
+	require.Len(t, file.Resources, 2)
+
+	b1, ok := file.Resources["S3BucketA"]
+	require.True(t, ok)
+	assert.Equal(t, "AWS::S3::Bucket", b1.Type())
+	assert.Equal(t, "bucket-A", b1.GetProperty("BucketName").AsString())
+
+	b2, ok := file.Resources["S3BucketB"]
+	require.True(t, ok)
+	assert.Equal(t, "AWS::S3::Bucket", b2.Type())
+	assert.Equal(t, "bucket-B", b2.GetProperty("BucketName").AsString())
+}
+
+func Test_ConditionWithIntrinsicAtTopLevel(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		expected string
+	}{
+		{
+			name: "condition defined with Fn::If",
+			src: `AWSTemplateFormatVersion: "2010-09-09"
+Parameters:
+  Env:
+    Type: String
+    Default: prod
+Conditions:
+  IsEnvSet: !Equals [!Ref Env, prod]
+  IsProd: !If [IsEnvSet, true, false]
+Resources:
+  TestBucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !If [IsProd, prod-bucket, dev-bucket]`,
+			expected: "prod-bucket",
+		},
+		{
+			name: "condition defined with Condition",
+			src: `AWSTemplateFormatVersion: "2010-09-09"
+Parameters:
+  Env:
+    Type: String
+    Default: prod
+Conditions:
+  IsEnvSet: !Equals [!Ref Env, prod]
+  IsProd:
+    Condition: IsEnvSet
+Resources:
+  TestBucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !If [IsProd, prod-bucket, dev-bucket]`,
+			expected: "prod-bucket",
+		},
+		{
+			name: "condition defined with Fn::GetAtt",
+			src: `AWSTemplateFormatVersion: "2010-09-09"
+Conditions:
+  IsProd: !GetAtt [TestBucket, Arn]
+Resources:
+  TestBucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !If [IsProd, prod-bucket, dev-bucket]`,
+			expected: "dev-bucket",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fsys := testutil.CreateFS(map[string]string{
+				"main.yaml": tt.src,
+			})
+
+			files, err := New().ParseFS(t.Context(), fsys, ".")
+			require.NoError(t, err)
+			require.Len(t, files, 1)
+
+			res := files[0].GetResourceByLogicalID("TestBucket")
+			require.NotNil(t, res)
+
+			assert.Equal(t, tt.expected, res.GetStringProperty("BucketName").Value())
+		})
+	}
+}
+
+func Test_ConditionCycle(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		expected string
+	}{
+		{
+			name: "condition referencing itself with Condition",
+			src: `AWSTemplateFormatVersion: "2010-09-09"
+Conditions:
+  IsProd:
+    Condition: IsProd
+Resources:
+  TestBucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !If [IsProd, prod-bucket, dev-bucket]`,
+			expected: "dev-bucket",
+		},
+		{
+			name: "condition referencing itself with Fn::If",
+			src: `AWSTemplateFormatVersion: "2010-09-09"
+Conditions:
+  IsProd: !If [IsProd, true, false]
+Resources:
+  TestBucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !If [IsProd, prod-bucket, dev-bucket]`,
+			expected: "dev-bucket",
+		},
+		{
+			name: "two conditions referencing each other",
+			src: `AWSTemplateFormatVersion: "2010-09-09"
+Conditions:
+  IsProd:
+    Condition: IsStaging
+  IsStaging:
+    Condition: IsProd
+Resources:
+  TestBucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !If [IsProd, prod-bucket, dev-bucket]`,
+			expected: "dev-bucket",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fsys := testutil.CreateFS(map[string]string{
+				"main.yaml": tt.src,
+			})
+
+			files, err := New().ParseFS(t.Context(), fsys, ".")
+			require.NoError(t, err)
+			require.Len(t, files, 1)
+
+			res := files[0].GetResourceByLogicalID("TestBucket")
+			require.NotNil(t, res)
+
+			assert.Equal(t, tt.expected, res.GetStringProperty("BucketName").Value())
+		})
+	}
 }

@@ -1,21 +1,21 @@
 package flag
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/mattn/go-shellwords"
-	"github.com/samber/lo"
 	"github.com/spf13/viper"
 	"golang.org/x/xerrors"
 
 	dbTypes "github.com/aquasecurity/trivy-db/pkg/types"
-	"github.com/aquasecurity/trivy/pkg/cache"
 	"github.com/aquasecurity/trivy/pkg/compliance/spec"
 	"github.com/aquasecurity/trivy/pkg/log"
 	"github.com/aquasecurity/trivy/pkg/result"
 	"github.com/aquasecurity/trivy/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/utils/fsutils"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 	xstrings "github.com/aquasecurity/trivy/pkg/x/strings"
 )
 
@@ -49,7 +49,7 @@ var (
 		Name:       "template",
 		ConfigName: "template",
 		Shorthand:  "t",
-		Usage:      "output template",
+		Usage:      "output template (file path must have .tpl extension)",
 	}
 	DependencyTreeFlag = Flag[bool]{
 		Name:          "dependency-tree",
@@ -68,7 +68,7 @@ var (
 		Name:       "ignorefile",
 		ConfigName: "ignorefile",
 		Default:    result.DefaultIgnoreFile,
-		Usage:      "specify .trivyignore file",
+		Usage:      "specify .trivyignore file (empty string disables loading)",
 	}
 	IgnorePolicyFlag = Flag[string]{
 		Name:       "ignore-policy",
@@ -217,15 +217,21 @@ func (f *ReportFlagGroup) ToOptions(opts *Options) error {
 	tableModes := f.TableMode.Value()
 
 	if template != "" {
-		if format == "" {
+		switch format {
+		case "":
 			log.Warn("'--template' is ignored because '--format template' is not specified. Use '--template' option with '--format template' option.")
-		} else if format != "template" {
+		case "template":
+			// Validate template file extension
+			if path, ok := strings.CutPrefix(template, "@"); ok {
+				if filepath.Ext(path) != ".tpl" {
+					return xerrors.Errorf("template file must have .tpl extension: %s", path)
+				}
+			}
+		default:
 			log.Warnf("'--template' is ignored because '--format %s' is specified. Use '--template' option with '--format template' option.", format)
 		}
-	} else {
-		if format == types.FormatTemplate {
-			log.Warn("'--format template' is ignored because '--template' is not specified. Specify '--template' option when you use '--format template'.")
-		}
+	} else if format == types.FormatTemplate {
+		log.Warn("'--format template' is ignored because '--template' is not specified. Specify '--template' option when you use '--format template'.")
 	}
 
 	// "--list-all-pkgs" option is unavailable with other than "--format json".
@@ -239,7 +245,7 @@ func (f *ReportFlagGroup) ToOptions(opts *Options) error {
 	if dependencyTree {
 		log.Info(`"--dependency-tree" only shows the dependents of vulnerable packages. ` +
 			`Note that it is the reverse of the usual dependency tree, which shows the packages that depend on the vulnerable package. ` +
-			`It supports limited package managers. Please see the document for the detail.`)
+			`It supports limited package managers. Please see the documentation for details.`)
 		if format != types.FormatTable {
 			log.Warn(`"--dependency-tree" can be used only with "--format table".`)
 		}
@@ -250,7 +256,7 @@ func (f *ReportFlagGroup) ToOptions(opts *Options) error {
 		return xerrors.New(`"--table-mode" can be used only with "--format table".`)
 	}
 
-	cs, err := loadComplianceTypes(f.Compliance.Value())
+	cs, err := loadComplianceTypes(f.Compliance.Value(), opts.CacheDir)
 	if err != nil {
 		return xerrors.Errorf("unable to load compliance spec: %w", err)
 	}
@@ -263,7 +269,7 @@ func (f *ReportFlagGroup) ToOptions(opts *Options) error {
 		}
 	}
 
-	if viper.IsSet(f.IgnoreFile.ConfigName) && !fsutils.FileExists(f.IgnoreFile.Value()) {
+	if f.IgnoreFile.Value() != "" && viper.IsSet(f.IgnoreFile.ConfigName) && !fsutils.FileExists(f.IgnoreFile.Value()) {
 		return xerrors.Errorf("ignore file not found: %s", f.IgnoreFile.Value())
 	}
 
@@ -287,12 +293,12 @@ func (f *ReportFlagGroup) ToOptions(opts *Options) error {
 	return nil
 }
 
-func loadComplianceTypes(compliance string) (spec.ComplianceSpec, error) {
+func loadComplianceTypes(compliance, cacheDir string) (spec.ComplianceSpec, error) {
 	if compliance != "" && !slices.Contains(types.SupportedCompliances, compliance) && !strings.HasPrefix(compliance, "@") {
-		return spec.ComplianceSpec{}, xerrors.Errorf("unknown compliance : %v", compliance)
+		return spec.ComplianceSpec{}, xerrors.Errorf("unknown compliance: %v", compliance)
 	}
 
-	cs, err := spec.GetComplianceSpec(compliance, cache.DefaultDir())
+	cs, err := spec.GetComplianceSpec(compliance, cacheDir)
 	if err != nil {
 		return spec.ComplianceSpec{}, xerrors.Errorf("spec loading from file system error: %w", err)
 	}
@@ -304,7 +310,7 @@ func toSeverity(severity []string) []dbTypes.Severity {
 	if len(severity) == 0 {
 		return nil
 	}
-	severities := lo.Map(severity, func(s string, _ int) dbTypes.Severity {
+	severities := xslices.Map(severity, func(s string) dbTypes.Severity {
 		// Note that there is no need to check the error here
 		// since the severity value is already validated in the flag parser.
 		sev, _ := dbTypes.NewSeverity(s)

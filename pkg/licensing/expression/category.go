@@ -37,7 +37,7 @@ const (
 	Artistic10                  = "Artistic-1.0"
 	Artistic20                  = "Artistic-2.0"
 	BCL                         = "BCL"
-	Beerware                    = "Beerware"
+	BSD1Clause                  = "BSD-1-Clause"
 	BSD2ClauseFreeBSD           = "BSD-2-Clause-FreeBSD"
 	BSD2ClauseNetBSD            = "BSD-2-Clause-NetBSD"
 	BSD2Clause                  = "BSD-2-Clause"
@@ -85,7 +85,6 @@ const (
 	CommonsClause               = "Commons-Clause"
 	CPAL10                      = "CPAL-1.0"
 	CPL10                       = "CPL-1.0"
-	EGenix                      = "eGenix"
 	EPL10                       = "EPL-1.0"
 	EPL20                       = "EPL-2.0"
 	EUPL10                      = "EUPL-1.0"
@@ -121,14 +120,13 @@ const (
 	LGPL20                      = "LGPL-2.0"
 	LGPL21                      = "LGPL-2.1"
 	LGPL30                      = "LGPL-3.0"
-	LGPLLR                      = "LGPLLR"
 	Libpng                      = "Libpng"
 	Lil10                       = "Lil-1.0"
 	LinuxOpenIB                 = "Linux-OpenIB"
 	LPL102                      = "LPL-1.02"
 	LPL10                       = "LPL-1.0"
-	LPPL13c                     = "LPPL-1.3c"
 	MIT                         = "MIT"
+	MIT0                        = "MIT-0"
 	MPL10                       = "MPL-1.0"
 	MPL11                       = "MPL-1.1"
 	MPL20                       = "MPL-2.0"
@@ -155,7 +153,6 @@ const (
 	SGIB10                      = "SGI-B-1.0"
 	SGIB11                      = "SGI-B-1.1"
 	SGIB20                      = "SGI-B-2.0"
-	SISSL12                     = "SISSL-1.2"
 	SISSL                       = "SISSL"
 	Sleepycat                   = "Sleepycat"
 	UnicodeTOU                  = "Unicode-TOU"
@@ -306,6 +303,7 @@ var (
 		Artistic10,
 		Artistic20,
 		BSL10,
+		BSD1Clause,
 		BSD2ClauseFreeBSD,
 		BSD2ClauseNetBSD,
 		BSD2Clause,
@@ -370,27 +368,45 @@ var (
 		CC010,
 		Unlicense,
 		ZeroBSD,
+		MIT0,
 	}
 )
-
-var spdxLicenses = set.NewCaseInsensitive()
 
 //go:embed licenses.json
 var licenses []byte
 
-var initSpdxLicenses = sync.OnceFunc(func() {
-	if spdxLicenses.Size() > 0 {
-		return
-	}
-
-	var lics []string
+// parseLicenses unmarshals the embedded licenses.json into a map of each SPDX
+// license ID to its normalized seeAlso URLs.
+func parseLicenses() map[string][]string {
+	var lics map[string][]string
 	if err := json.Unmarshal(licenses, &lics); err != nil {
 		log.WithPrefix(log.PrefixSPDX).Warn("Unable to parse SPDX license file", log.Err(err))
-		return
 	}
+	return lics
+}
 
-	// SPDX license list is case-insensitive.
-	spdxLicenses.Append(lics...)
+// spdxLicenses is the set of valid SPDX license IDs (case-insensitive).
+var spdxLicenses = set.NewCaseInsensitive()
+
+var initSpdxLicenses = sync.OnceFunc(func() {
+	for id := range parseLicenses() {
+		spdxLicenses.Append(id)
+	}
+})
+
+// spdxLicenseURLs maps a normalized upstream license URL (see
+// licensing.NormalizeLicenseURL) to its canonical SPDX license ID, inverted from
+// the seeAlso references and built lazily.
+var spdxLicenseURLs = make(map[string]string)
+
+var initSpdxLicenseURLs = sync.OnceFunc(func() {
+	for id, urls := range parseLicenses() {
+		for _, u := range urls {
+			// URLs are de-duplicated and de-collided at generation time,
+			// so no ambiguity is possible here.
+			spdxLicenseURLs[u] = id
+		}
+	}
 })
 
 //go:embed exceptions.json
@@ -418,6 +434,23 @@ func ValidateSPDXLicense(license string) bool {
 	initSpdxLicenses()
 
 	return spdxLicenses.Contains(license)
+}
+
+// SPDXLicenseID returns the canonical (properly cased) SPDX license ID.
+// Returns empty string and false if the license is not in the SPDX list
+func SPDXLicenseID(license string) (string, bool) {
+	initSpdxLicenses()
+	return spdxLicenses.Find(license)
+}
+
+// SPDXLicenseIDByURL maps a license URL to its canonical SPDX license ID via the
+// SPDX seeAlso references. Like SPDXLicenseID it does not normalize its input: the
+// URL must already be normalized with licensing.NormalizeLicenseURL. Returns false
+// if the URL is unknown.
+func SPDXLicenseIDByURL(normalizedURL string) (string, bool) {
+	initSpdxLicenseURLs()
+	id, ok := spdxLicenseURLs[normalizedURL]
+	return id, ok
 }
 
 // ValidateSPDXException returns true if SPDX exception list contain exceptionID

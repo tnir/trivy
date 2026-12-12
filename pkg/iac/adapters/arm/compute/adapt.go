@@ -1,7 +1,10 @@
 package compute
 
 import (
+	"encoding/base64"
+
 	"github.com/aquasecurity/trivy/pkg/iac/providers/azure/compute"
+	"github.com/aquasecurity/trivy/pkg/iac/providers/azure/network"
 	"github.com/aquasecurity/trivy/pkg/iac/scanners/azure"
 	iacTypes "github.com/aquasecurity/trivy/pkg/iac/types"
 )
@@ -53,9 +56,8 @@ func adaptWindowsVirtualMachine(resource azure.Resource) compute.WindowsVirtualM
 	return compute.WindowsVirtualMachine{
 		Metadata: resource.Metadata,
 		VirtualMachine: compute.VirtualMachine{
-			Metadata: resource.Metadata,
-			CustomData: resource.Properties.GetMapValue("osProfile").
-				GetMapValue("customData").AsStringValue("", resource.Metadata),
+			Metadata:          resource.Metadata,
+			CustomData:        adaptCustomData(resource),
 			NetworkInterfaces: networkInterfaces,
 		},
 	}
@@ -78,9 +80,8 @@ func adaptLinuxVirtualMachine(resource azure.Resource) compute.LinuxVirtualMachi
 	return compute.LinuxVirtualMachine{
 		Metadata: resource.Metadata,
 		VirtualMachine: compute.VirtualMachine{
-			Metadata: resource.Metadata,
-			CustomData: resource.Properties.GetMapValue("osProfile").
-				GetMapValue("customData").AsStringValue("", resource.Metadata),
+			Metadata:          resource.Metadata,
+			CustomData:        adaptCustomData(resource),
 			NetworkInterfaces: networkInterfaces,
 		},
 		OSProfileLinuxConfig: compute.OSProfileLinuxConfig{
@@ -93,25 +94,18 @@ func adaptLinuxVirtualMachine(resource azure.Resource) compute.LinuxVirtualMachi
 
 }
 
-func extractNetworkInterfaces(networkProfile azure.Value, metadata iacTypes.Metadata) []compute.NetworkInterface {
-	var networkInterfaces []compute.NetworkInterface
-
-	nicsArray := networkProfile.GetMapValue("networkInterfaces").AsList()
-	for _, nic := range nicsArray {
-		nicID := nic.GetMapValue("id").AsStringValue("", metadata)
-		if nicID.Value() != "" {
-			// Create a minimal NetworkInterface object with the ID information
-			// In ARM templates, we don't have direct access to subnet details like in Terraform
-			networkInterface := compute.NetworkInterface{
-				Metadata:        nicID.GetMetadata(),
-				SubnetID:        iacTypes.StringDefault("", nicID.GetMetadata()),
-				SecurityGroups:  nil,
-				HasPublicIP:     iacTypes.BoolDefault(false, nicID.GetMetadata()),
-				PublicIPAddress: iacTypes.StringDefault("", nicID.GetMetadata()),
-			}
-			networkInterfaces = append(networkInterfaces, networkInterface)
-		}
+// adaptCustomData decodes osProfile.customData, which ARM requires to be base64
+// encoded. A value that isn't valid base64 is kept as written.
+func adaptCustomData(resource azure.Resource) iacTypes.StringValue {
+	customData := resource.Properties.GetMapValue("osProfile").
+		GetMapValue("customData").AsStringValue("", resource.Metadata)
+	decoded, err := base64.StdEncoding.DecodeString(customData.Value())
+	if err != nil {
+		return customData
 	}
+	return iacTypes.String(string(decoded), customData.GetMetadata())
+}
 
-	return networkInterfaces
+func extractNetworkInterfaces(_ azure.Value, _ iacTypes.Metadata) []network.NetworkInterface {
+	return nil
 }

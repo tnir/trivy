@@ -5,6 +5,7 @@ package integration
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,10 +27,12 @@ func TestTar(t *testing.T) {
 		Severity          []string
 		IgnoreIDs         []string
 		Format            types.Format
+		Scanners          []string
 		Input             string
 		SkipDirs          []string
 		SkipFiles         []string
 		DetectionPriority ftypes.DetectionPriority
+		ExitCode          int
 	}
 	tests := []struct {
 		name   string
@@ -372,6 +375,14 @@ func TestTar(t *testing.T) {
 			golden: goldenMariner10,
 		},
 		{
+			name: "rapidfort ubuntu 22.04",
+			args: args{
+				Format: types.FormatJSON,
+				Input:  "testdata/fixtures/images/rapidfort-ubuntu-2204.tar.gz",
+			},
+			golden: goldenRapidFortUbuntu2204,
+		},
+		{
 			name: "busybox with Cargo.lock integration",
 			args: args{
 				Format: types.FormatJSON,
@@ -387,6 +398,26 @@ func TestTar(t *testing.T) {
 				Input:         "testdata/fixtures/images/fluentd-multiple-lockfiles.tar.gz",
 			},
 			golden: goldenFluentdGems,
+		},
+		{
+			name: "cryptographic assets with CycloneDX format",
+			args: args{
+				Format:   types.FormatCycloneDX,
+				Scanners: []string{"crypto"},
+				Input:    "testdata/fixtures/images/crypto-v3.tar.gz",
+				// Findings do not affect the exit code of CycloneDX output.
+				ExitCode: 1,
+			},
+			golden: goldenCryptoCDX,
+		},
+		{
+			name: "cryptographic assets with JSON format",
+			args: args{
+				Format:   types.FormatJSON,
+				Scanners: []string{"crypto"},
+				Input:    "testdata/fixtures/images/crypto-v3.tar.gz",
+			},
+			golden: goldenCryptoJSON,
 		},
 	}
 
@@ -415,6 +446,9 @@ func TestTar(t *testing.T) {
 			if len(tt.args.Severity) != 0 {
 				osArgs = append(osArgs, "--severity", strings.Join(tt.args.Severity, ","))
 			}
+			if len(tt.args.Scanners) != 0 {
+				osArgs = append(osArgs, "--scanners", strings.Join(tt.args.Scanners, ","))
+			}
 			if len(tt.args.IgnoreIDs) != 0 {
 				trivyIgnore := ".trivyignore"
 				err := os.WriteFile(trivyIgnore, []byte(strings.Join(tt.args.IgnoreIDs, "\n")), 0o444)
@@ -439,6 +473,10 @@ func TestTar(t *testing.T) {
 
 			if tt.args.DetectionPriority != "" {
 				osArgs = append(osArgs, "--detection-priority", string(tt.args.DetectionPriority))
+			}
+
+			if tt.args.ExitCode != 0 {
+				osArgs = append(osArgs, "--exit-code", strconv.Itoa(tt.args.ExitCode))
 			}
 
 			// Run Trivy
@@ -477,6 +515,14 @@ func TestTarWithOverride(t *testing.T) {
 			override: func(_ *testing.T, want, _ *types.Report) {
 				want.Metadata.OS.Name = "3.10"
 				want.Results[0].Target = "testdata/fixtures/images/alpine-39.tar.gz (alpine 3.10)"
+				for i := range want.Results[0].Vulnerabilities {
+					qs := want.Results[0].Vulnerabilities[i].PkgIdentifier.PURL.Qualifiers
+					for j := range qs {
+						if qs[j].Key == "distro" {
+							qs[j].Value = "3.10"
+						}
+					}
+				}
 			},
 			golden: goldenAlpine39,
 		},
@@ -506,7 +552,7 @@ func TestTarWithOverride(t *testing.T) {
 			// Run Trivy
 			runTest(t, osArgs, tt.golden, types.FormatJSON, runOptions{
 				fakeUUID: "3ff14136-e09f-4df9-80ea-%012d",
-				override: overrideFuncs(overrideUID, tt.override),
+				override: overrideFuncs(overrideUID, overrideFingerprint, tt.override),
 			})
 		})
 	}

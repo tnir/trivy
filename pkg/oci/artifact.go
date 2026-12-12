@@ -13,7 +13,6 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/hashicorp/go-multierror"
-	"github.com/samber/lo"
 	"golang.org/x/xerrors"
 
 	"github.com/aquasecurity/trivy/pkg/downloader"
@@ -23,6 +22,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/version/doc"
 	xio "github.com/aquasecurity/trivy/pkg/x/io"
 	xos "github.com/aquasecurity/trivy/pkg/x/os"
+	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
 )
 
 const (
@@ -30,16 +30,30 @@ const (
 	CycloneDXArtifactType = "application/vnd.cyclonedx+json"
 	SPDXArtifactType      = "application/spdx+json"
 
+	// Sigstore bundle artifact type for Cosign attestations in "new bundle format" > 2.5.0
+	SigstoreBundleArtifactType = "application/vnd.dev.sigstore.bundle.v0.3+json"
+
+	// DSSE envelope artifact type for legacy Cosign attestations (.att tag)
+	DSSEEnvelopeArtifactType = "application/vnd.dsse.envelope.v1+json"
+
+	// Generic in-toto artifact type, used by Docker Scout for every attestation.
+	// The payload is either a bare in-toto statement or a DSSE envelope.
+	InTotoArtifactType = "application/vnd.in-toto+json"
+
 	// Media types
 	OCIImageManifest = "application/vnd.oci.image.manifest.v1+json"
 
 	// Annotations
 	titleAnnotation = "org.opencontainers.image.title"
+
+	// Optional annotation naming the in-toto predicate type of a referrer
+	PredicateTypeAnnotation = "in-toto.io/predicate-type"
 )
 
 var SupportedSBOMArtifactTypes = []string{
 	CycloneDXArtifactType,
 	SPDXArtifactType,
+	SigstoreBundleArtifactType,
 }
 
 // Option is a functional option
@@ -61,6 +75,7 @@ type Artifact struct {
 	types.RegistryOptions
 
 	image v1.Image // For testing
+	layer v1.Layer // resolved once, then reused
 }
 
 // NewArtifact returns a new artifact
@@ -108,36 +123,32 @@ type DownloadOption struct {
 }
 
 func (a *Artifact) Download(ctx context.Context, dir string, opt DownloadOption) error {
-	if err := a.populate(ctx, a.RegistryOptions); err != nil {
+	layer, err := a.singleLayer(ctx)
+	if err != nil {
 		return err
 	}
 
-	layers, err := a.image.Layers()
-	if err != nil {
-		return xerrors.Errorf("OCI layer error: %w", err)
-	}
-
-	manifest, err := a.image.Manifest()
-	if err != nil {
-		return xerrors.Errorf("OCI manifest error: %w", err)
-	}
-
-	// A single layer is only supported now.
-	if len(layers) != 1 || len(manifest.Layers) != 1 {
-		return xerrors.Errorf("OCI artifact must be a single layer")
-	}
-
-	// Take the first layer
-	layer := layers[0]
-
-	// Take the file name of the first layer if not specified
+	// Take the file name of the layer from the annotation if not specified
 	fileName := opt.Filename
 	if fileName == "" {
+		manifest, err := a.image.Manifest()
+		if err != nil {
+			return xerrors.Errorf("OCI manifest error: %w", err)
+		}
+		if len(manifest.Layers) != 1 {
+			return xerrors.New("OCI artifact must be a single layer")
+		}
 		v, ok := manifest.Layers[0].Annotations[titleAnnotation]
 		if !ok {
 			return xerrors.Errorf("annotation %s is missing", titleAnnotation)
 		}
 		fileName = v
+	}
+
+	// Reject filenames that are not local relative paths to prevent path traversal
+	// (e.g., "../foo", "/foo", or "C:\foo" on Windows).
+	if !filepath.IsLocal(fileName) {
+		return xerrors.Errorf("invalid filename %q: must be a local relative path", fileName)
 	}
 
 	layerMediaType, err := layer.MediaType()
@@ -152,6 +163,40 @@ func (a *Artifact) Download(ctx context.Context, dir string, opt DownloadOption)
 	}
 
 	return nil
+}
+
+// singleLayer resolves the artifact to its single layer, fetching it once and
+// reusing it on later calls.
+func (a *Artifact) singleLayer(ctx context.Context) (v1.Layer, error) {
+	if a.layer != nil {
+		return a.layer, nil
+	}
+	if err := a.populate(ctx, a.RegistryOptions); err != nil {
+		return nil, err
+	}
+	layers, err := a.image.Layers()
+	if err != nil {
+		return nil, xerrors.Errorf("OCI layer error: %w", err)
+	}
+	if len(layers) != 1 {
+		return nil, xerrors.New("OCI artifact must be a single layer")
+	}
+	a.layer = layers[0]
+	return a.layer, nil
+}
+
+// Blob returns the uncompressed content of a single-layer OCI artifact as a
+// stream. The caller must close it.
+func (a *Artifact) Blob(ctx context.Context) (io.ReadCloser, error) {
+	layer, err := a.singleLayer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := layer.Uncompressed()
+	if err != nil {
+		return nil, xerrors.Errorf("unable to read the OCI layer: %w", err)
+	}
+	return rc, nil
 }
 
 func (a *Artifact) download(ctx context.Context, layer v1.Layer, fileName, dir string, quiet bool) error {
@@ -215,11 +260,24 @@ func (a *Artifact) Digest(ctx context.Context) (string, error) {
 	return digest.String(), nil
 }
 
+func (a *Artifact) Manifest(ctx context.Context) (*v1.Manifest, error) {
+	if err := a.populate(ctx, a.RegistryOptions); err != nil {
+		return nil, err
+	}
+
+	manifest, err := a.image.Manifest()
+	if err != nil {
+		return nil, xerrors.Errorf("get manifest: %w", err)
+	}
+
+	return manifest, nil
+}
+
 type Artifacts []*Artifact
 
 // NewArtifacts returns a slice of artifacts.
 func NewArtifacts(repos []name.Reference, opt types.RegistryOptions, opts ...Option) Artifacts {
-	return lo.Map(repos, func(r name.Reference, _ int) *Artifact {
+	return xslices.Map(repos, func(r name.Reference) *Artifact {
 		return NewArtifact(r.String(), opt, opts...)
 	})
 }
@@ -258,8 +316,8 @@ func shouldTryOtherRepo(err error) bool {
 	for _, diagnostic := range terr.Errors {
 		// For better user experience
 		if diagnostic.Code == transport.DeniedErrorCode || diagnostic.Code == transport.UnauthorizedErrorCode {
-			// e.g. https://trivy.dev/latest/docs/references/troubleshooting/#db
-			log.Warnf("See %s", doc.URL("/docs/references/troubleshooting/", "db"))
+			// e.g. https://trivy.dev/docs/latest/guide/references/troubleshooting/#db
+			log.Warnf("See %s", doc.URL("guide/references/troubleshooting/", "db"))
 			break
 		}
 	}

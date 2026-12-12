@@ -49,6 +49,9 @@ const (
 
 	// LicenseScanner is the scanner of licenses
 	LicenseScanner Scanner = "license"
+
+	// CryptoScanner is the scanner of cryptographic assets
+	CryptoScanner Scanner = "crypto"
 )
 
 var (
@@ -101,6 +104,7 @@ type ScanTarget struct {
 	Misconfigurations []types.Misconfiguration
 	Secrets           []types.Secret
 	Licenses          []types.LicenseFile
+	CryptoAssets      []types.CryptoAsset
 
 	// CustomResources hold analysis results from custom analyzers.
 	// It is for extensibility and not used in OSS.
@@ -116,6 +120,7 @@ type ScanOptions struct {
 	ScanRemovedPackages bool
 	LicenseCategories   map[types.LicenseCategory][]string
 	LicenseFull         bool
+	CryptoChecks        bool // Evaluate the built-in checks of cryptographic assets
 	FilePatterns        []string
 	IncludeDevDeps      bool
 	Distro              types.OS // Forced OS
@@ -124,7 +129,8 @@ type ScanOptions struct {
 
 // ScanResponse represents the response from the scan service
 type ScanResponse struct {
-	Results Results
-	OS      types.OS
-	Layers  types.Layers
+	Results    Results
+	OS         types.OS
+	Layers     types.Layers
+	ServerInfo VersionInfo // Server info (client/server mode only)
 }
